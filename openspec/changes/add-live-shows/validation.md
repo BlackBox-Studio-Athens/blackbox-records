@@ -62,3 +62,13 @@ Approved design: direction C with Home option 2b (owner, 10 November 2026). The 
 - `pnpm test:e2e e2e/live-shows.spec.ts -g 'LOTUS on Releases'` passed on Local Chromium desktop: the LOTUS listing retained its release-show line after its summary.
 - `pnpm validate` was not run, as instructed; final-tree validation remains with Claude.
 - Show review test mock typing corrected; `pnpm exec nx run @blackbox/backend:typecheck` and `pnpm test cms-runtime` passed.
+
+## Several upcoming shows and Live in News (30 November – 1 December 2026)
+
+- Owner choices from a dev-only render with both real posters at 1440px and 390px: option A poster rows, Live inside News, both shows on Home, static poster (M0). The demo route was removed afterwards; `web-pages` `_demo-routes` test passes.
+- `pnpm test apps/web/src/lib/upcoming-show.test.ts`: 8 affected Nx test tasks passed, including the new two-show selection test. Changed-file ESLint and Prettier passed.
+- Local captures (static dev server, local content with Vol. I and Vol. II, Chromium 1440x900 and 390x844, full page): News shows Live with Vol. I then Vol. II, then Latest; Home shows both rows; phone stacks each poster above its facts. No console errors. Hosted rendering not yet checked.
+- `pnpm openspec -- validate add-live-shows --strict`: valid.
+- UAT content: `pnpm ops show create uat --publish --apply --yes` created Show `01M8Q8XXSHDT5Z2GRZWWBYZ5HX` (poster media `01M8Q8XWMH93KCK0S7C9YR9PZW`, draft revision `01M8Q8XZXBS3AN7DN8N1XT790Y`) and Content Publication `f23b22ef-3160-412e-9f4c-256764b3d9ae` reported `live`. UAT still runs the one-show code, so Vol. II is not visible there until this code is released or Vol. I passes.
+- `pnpm validate` (affected, 30 November 2026, summary `.codex-artifacts/validation/2026-11-30T22-25-04-881Z-24640-ed5b54/summary.json`): 25 of 28 tasks passed, 2 skipped, 1 failed. The failure is `@blackbox/staff:typecheck` at `apps/staff/src/components/content/BandcampField.tsx:99` (`recording` missing on `BandcampLookup`), in uncommitted Staff work that predates this change and is not part of it. `workspace:test-release` was reported flaky but passed.
+- Open: UAT code release and visual acceptance, PRD code promotion, PRD Vol. II publication.

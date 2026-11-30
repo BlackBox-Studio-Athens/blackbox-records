@@ -1,0 +1,25 @@
+{
+  "title": "BlackBox Records Showcase Vol. II",
+  "date": "2026-12-19",
+  "doors": "20:00",
+  "venue": "AUX Club, Athens",
+  "prices": [1000, 1200, 1500],
+  "ticketUrl": "https://www.more.com/gr-el/tickets/music/mass-culture/their-methlab/the-no-futures/",
+  "facebookUrl": "https://www.facebook.com/events/3647177025440934",
+  "poster": "./blackbox-records-showcase-vol-ii-poster.png",
+  "posterAlt": "BlackBox Records Showcase Vol. II poster: Mass Culture, Their Methlab and The No Futures, AUX Club, Agiou Orous 15, Athens, 19 December, doors 20:00, tickets €10 / €12 / €15",
+  "lineup": [
+    {
+      "role": "headliner",
+      "name": "The No Futures"
+    },
+    {
+      "role": "headliner",
+      "name": "Mass Culture"
+    },
+    {
+      "role": "headliner",
+      "name": "Their Methlab"
+    }
+  ]
+}

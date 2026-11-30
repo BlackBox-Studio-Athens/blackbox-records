@@ -20,6 +20,13 @@
 - [x] 3.3 Add `ArtistNextShow` to lineup Artist pages and `ReleaseShowLine` to linked Releases listing entries, matching the approved captures. Verify that e2e checks find the Sidus box text, no box on Ouranopithecus, and the LOTUS line with an unchanged Pre-order action and price.
 - [x] 3.4 Verify no-show behavior: with no upcoming Show (fixture clock after 5 December), no placement renders and header height equals the baseline. Verify with an e2e check or unit-level render test.
 
+## 5. Several upcoming shows and Live in News
+
+- [x] 5.1 Add `selectUpcomingShows` (all upcoming, date then title) and `getUpcomingLiveShows`; keep `selectUpcomingShow` as its first item. Verify with the `upcoming-show` unit test for Vol. I and Vol. II around 5 and 19 December.
+- [x] 5.2 Rename `HomeShowSection` to `LiveShowsSection` with `placement` `home` or `news`; render one row per upcoming show, 300px poster rows when there are two or more, and place it on Home before News and on the News page before the cards under a Latest heading. Verify by Local captures of News and Home at 1440px and 390px with Vol. I and Vol. II.
+- [x] 5.3 Point the Artist Next show box and the Release show line at the soonest upcoming show that includes the Artist or Release. Verify by code review against requirement "The site selects upcoming shows by date".
+- [ ] 5.4 Publish Vol. II through `pnpm ops show create` in UAT, accept it there, then PRD after the code release. Record operation and publication ids in validation.md.
+
 ## 4. Integration and evidence
 
 - [ ] 4.1 Run `pnpm validate`, `pnpm openspec -- validate add-live-shows --strict` and `graphify update .`. Capture the four placements on Local at 390px and 1440px, and record source-bound evidence, acceptance rows and unverified hosted behavior in validation.md.

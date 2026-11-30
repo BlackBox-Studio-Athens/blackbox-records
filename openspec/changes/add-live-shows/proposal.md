@@ -22,6 +22,7 @@ BlackBox is running label live shows. Showcase Vol. I (Sidus and Afterwise, with
   4. A release-show line on each linked Release's entry on the Releases page.
 - A Show leaves every placement automatically after its date. Its record is not deleted. No public page lists past shows.
 - Prepare the new collection idempotently for existing CMS stores (Local startup, UAT and PRD releases). New databases get it from the seed. No populated content is created by software release.
+- Several upcoming Shows (owner decisions, 30 November 2026): Home lists every upcoming Show, soonest first, and the News page opens with the same Live section before its cards. The strip keeps the soonest Show; Artist and Release placements take the soonest Show that includes them.
 - Out of scope: a dedicated Live page (direction B), the News-post presentation (direction A), ticket sales on the site, show archives and calendar files.
 
 ## Capabilities

@@ -58,6 +58,15 @@ The approved visuals are the captured C screens on the Design canvas (see propos
 
 9. **Ownership.** Codex implements the content model, validation, snapshot projection, CMS seed, schema preparation, publication review and preview selection, plus their tests. Claude implements the Staff form, the public components and styles, the e2e checks and the visual acceptance. The agreed interface is the Show data shape in decision 2 plus the projected public entry.
 
+10. **Several upcoming shows, Live inside News (owner decisions, 30 November 2026).** Vol. II (19 December, AUX Club) was announced while Vol. I was still upcoming. The owner chose, from rendered drafts with both real posters:
+
+- **Option A, poster rows**, over a text-first gig listing (B) and a side-by-side poster wall (C). With two or more shows each show takes a row with a 300px poster; one show keeps the approved 420px layout.
+- **Live inside News**, not a separate Live page: News opens with the same Live section as Home, then the news cards under Latest. This is a placement on the News page, not the discarded News-post direction.
+- **Both shows on Home**, soonest first, Vol. II below Vol. I. The header strip keeps one show, the soonest.
+- **A static poster (M0)** over a slow push (M1) or print flicker (M2). Vol. I had no motion either.
+
+`selectUpcomingShows` returns every upcoming Show in date and title order; `selectUpcomingShow` is its first item. `HomeShowSection` became `LiveShowsSection` with a `placement` of `home` or `news`. Artist and Release placements take the soonest show that includes them, so an Artist in only the later show is still announced.
+
 ## Risks / Trade-offs
 
 - [Hosted CMS stores lack the collection until preparation runs] → The release runbook already runs `cms:catalog-schema`. The UAT release comes first. Content entry starts only after preparation succeeds.

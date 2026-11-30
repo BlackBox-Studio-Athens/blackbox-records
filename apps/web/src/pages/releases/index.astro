@@ -7,12 +7,16 @@ import ReleaseCatalogPresentation, {
 import { getReleaseCommerceLink, getReleasePresentationEntry } from '@/components/editorial/release-commerce';
 import { listArtistProfiles, listReleaseCatalog, mapArtistProfilesById } from '@/lib/catalog-data';
 import ReleaseShowLine from '@/components/shows/ReleaseShowLine.astro';
-import { getUpcomingLiveShow } from '@/lib/live-show';
+import { getUpcomingLiveShows, type LiveShow } from '@/lib/live-show';
 
 const [artistProfiles, releaseCatalogEntries] = await Promise.all([listArtistProfiles(), listReleaseCatalog()]);
 const artistProfileById = mapArtistProfilesById(artistProfiles);
-const upcomingShow = await getUpcomingLiveShow();
-const showReleaseIds = new Set(upcomingShow?.headliners.map((act) => act.releaseId).filter(Boolean));
+// Each linked Release mentions its soonest upcoming release show.
+const releaseShows = new Map<string, LiveShow>();
+for (const show of await getUpcomingLiveShows()) {
+  for (const act of show.headliners)
+    if (act.releaseId && !releaseShows.has(act.releaseId)) releaseShows.set(act.releaseId, show);
+}
 const commerceLinks = await Promise.all(releaseCatalogEntries.map(getReleaseCommerceLink));
 const { principal, remainder } = selectReleaseMerchandisingEntries(
   releaseCatalogEntries.map((release, index) => ({
@@ -38,8 +42,8 @@ const { principal, remainder } = selectReleaseMerchandisingEntries(
             variant="releases"
             role={index === 0 ? 'lead' : 'supporting'}
           >
-            {upcomingShow && showReleaseIds.has(release.id) && (
-              <ReleaseShowLine slot="after-summary" show={upcomingShow} />
+            {releaseShows.has(release.id) && (
+              <ReleaseShowLine slot="after-summary" show={releaseShows.get(release.id)!} />
             )}
           </ReleaseCard>
         ))}
@@ -60,8 +64,8 @@ const { principal, remainder } = selectReleaseMerchandisingEntries(
                 commerceLink={commerceLink}
                 variant="releases"
               >
-                {upcomingShow && showReleaseIds.has(release.id) && (
-                  <ReleaseShowLine slot="after-summary" show={upcomingShow} />
+                {releaseShows.has(release.id) && (
+                  <ReleaseShowLine slot="after-summary" show={releaseShows.get(release.id)!} />
                 )}
               </ReleaseCard>
             ))}

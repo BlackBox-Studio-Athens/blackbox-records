@@ -20,25 +20,31 @@ A published Show SHALL have a title, a calendar date, a venue name, a doors time
 - **WHEN** the ticket or Facebook link is not an absolute HTTPS URL
 - **THEN** draft saving and publication reject the field with a field-scoped message.
 
-### Requirement: The site presents one upcoming show at a time
+### Requirement: The site selects upcoming shows by date
 
-The public site SHALL select the published Show with the earliest date that is today or later in the Europe/Athens calendar, at render time. Ties SHALL use title order. A Show SHALL stop appearing in every placement once its date has passed in Europe/Athens. With no upcoming Show, no placement SHALL render, and no layout space SHALL be reserved.
+A published Show SHALL be upcoming from render time until its date passes in Europe/Athens; upcoming Shows order by date, then title. The header strip SHALL present the soonest one, and Home and News SHALL list all of them. Artist and Release placements SHALL use the soonest one that includes them. With none upcoming, no placement SHALL render or reserve space.
 
-#### Scenario: Vol. I is the next show
+#### Scenario: Two shows are upcoming
 
-- **WHEN** Vol. I (5 December) and Vol. II (a later date) are published and today is 10 November in Athens
-- **THEN** every placement shows Vol. I.
+- **WHEN** Vol. I (5 December) and Vol. II (19 December) are published and today is 30 November in Athens
+- **THEN** the header strip shows Vol. I
+- **AND** Home and News show Vol. I, then Vol. II below it.
 
 #### Scenario: The show day ends
 
 - **WHEN** a page renders on 6 December 2026 in Athens
 - **THEN** Vol. I appears in no placement
-- **AND** Vol. II appears instead if it is published and upcoming.
+- **AND** Vol. II takes the header strip and is the only show on Home and News.
+
+#### Scenario: An Artist plays only the later show
+
+- **WHEN** an Artist is in the Vol. II lineup but not in Vol. I
+- **THEN** that Artist's page shows the Vol. II Next show box while Vol. I is still upcoming.
 
 #### Scenario: No show is upcoming
 
 - **WHEN** no published Show is dated today or later
-- **THEN** the header strip, Home Live section, Next show box and release-show line are absent.
+- **THEN** the header strip, Home and News Live sections, Next show box and release-show line are absent.
 
 ### Requirement: A one-line strip announces the show above the header
 
@@ -56,7 +62,7 @@ The persistent header SHALL show a single-line strip linking to the ticket link.
 
 ### Requirement: Home presents the show with its full poster
 
-Home SHALL show a Live section directly before News. It SHALL contain the poster, uncropped at its own aspect ratio, and beside it:
+Home SHALL show a Live section directly before News. For each upcoming Show it SHALL contain the poster, uncropped at its own aspect ratio, and beside it:
 
 - the date and billing line
 - the Show title
@@ -82,6 +88,34 @@ Below 48rem the poster SHALL stack above the facts.
 - **WHEN** a lineup entry references a published Artist
 - **THEN** its name links to that Artist's page
 - **AND** a plain-name entry renders as text without a link.
+
+### Requirement: Several shows stack as poster rows
+
+When two or more Shows are upcoming, each Live section SHALL give every Show its own row with a 300px static poster, soonest first, divided by a hairline (owner choice A, 30 November 2026). One upcoming Show SHALL keep the 420px poster column.
+
+#### Scenario: Two shows on Home
+
+- **WHEN** Home renders at 1440px with Vol. I and Vol. II upcoming
+- **THEN** Vol. I's row comes first and Vol. II's row follows below it, each with its own Get tickets link.
+
+#### Scenario: Two shows on a phone
+
+- **WHEN** Home or News renders at 390px with both shows upcoming
+- **THEN** each poster spans the content width above its own facts.
+
+### Requirement: News opens with the upcoming shows
+
+The News page SHALL show the same Live section as Home after the page title and before the news cards, with every upcoming Show. When the Live section is present, the news cards SHALL follow under a Latest heading. Without an upcoming Show the News page SHALL show only its cards, as before. The first news card keeps the page's high-priority image.
+
+#### Scenario: News with two shows
+
+- **WHEN** the News page renders with Vol. I and Vol. II upcoming
+- **THEN** it shows Live with Vol. I, then Vol. II, then Latest with the news cards.
+
+#### Scenario: News without shows
+
+- **WHEN** no Show is upcoming
+- **THEN** the News page shows no Live section and no Latest heading.
 
 ### Requirement: Artist pages show the Artist's next show
 

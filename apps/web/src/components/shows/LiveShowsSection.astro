@@ -1,0 +1,128 @@
+---
+import { Image } from 'astro:assets';
+import { buttonVariants } from '@/components/ui/button';
+import { cn } from '@/components/ui/utils';
+import type { LiveShow } from '@/lib/live-show';
+import { editorialImageQuality, largestImageWidth } from '@/platform/lib/editorial-image';
+
+interface Props {
+  /** Upcoming shows, soonest first. The section is absent when the list is empty. */
+  shows: LiveShow[];
+  /** Home places the section before News; the News page opens with it (owner choice A, 30 November 2026). */
+  placement: 'home' | 'news';
+}
+
+const { shows, placement } = Astro.props;
+// One show keeps the approved 420px poster; two or more become rows with a 300px poster.
+const stacked = shows.length > 1;
+// Existing ladder rungs only (docs/cloudflare-free-tier.md): the poster column at 1x and 2x, and phone widths.
+const posterWidths = [480, 720, 1080];
+const posterSizes = stacked
+  ? '(min-width: 48rem) 300px, calc(100vw - 2rem)'
+  : '(min-width: 48rem) 420px, calc(100vw - 2rem)';
+const headingId = `${placement}-live-heading`;
+const kicker = (show: LiveShow) => [show.fullDayLabel, show.billing].filter(Boolean).join(' · ');
+---
+
+{shows.length > 0 && (
+  <section
+    class={cn('home-show-section layout-container', placement === 'home' ? 'mt-16' : 'live-shows-section--news')}
+    id="live"
+    aria-labelledby={headingId}
+  >
+    <div class="home-section-header home-section-header--split mb-6 sm:mb-8">
+      <div class="home-section-header__lead">
+        <h2 class="home-section-header__title" id={headingId}>
+          Live
+        </h2>
+        <span class="home-section-header__rule" aria-hidden="true" />
+      </div>
+    </div>
+    <div class={cn('live-shows', stacked && 'live-shows--stacked')}>
+      {shows.map((show) => (
+        <article class="home-show" aria-label={`${show.title}, ${show.fullDayLabel}`}>
+          {/* Shown whole at its own ratio: no crop. */}
+          <Image
+            src={show.entry.data.poster}
+            alt={show.entry.data.posterAlt}
+            class="home-show__poster"
+            widths={posterWidths}
+            width={largestImageWidth(show.entry.data.poster, posterWidths)}
+            quality={editorialImageQuality}
+            sizes={posterSizes}
+            data-show-poster
+          />
+          <div class="home-show__copy">
+            <p class="show-kick show-kick--amber m-0">
+              <time datetime={show.date}>{kicker(show)}</time>
+            </p>
+            <h3 class="show-title home-show__title">{show.title}</h3>
+            <ul class="show-title home-show__lineup" aria-label="Lineup">
+              {show.headliners.map((act) => (
+                <li>
+                  {act.href ? (
+                    <a href={act.href} data-astro-prefetch>
+                      {act.name}
+                    </a>
+                  ) : (
+                    act.name
+                  )}
+                  {act.releaseTitle && <span class="show-kick show-kick--muted"> {act.releaseTitle}</span>}
+                </li>
+              ))}
+              {show.openers.map((act) => (
+                <li class="home-show__opener">
+                  +{' '}
+                  {act.href ? (
+                    <a href={act.href} data-astro-prefetch>
+                      {act.name}
+                    </a>
+                  ) : (
+                    act.name
+                  )}
+                  <span class="show-kick"> Opening</span>
+                </li>
+              ))}
+            </ul>
+            <dl class="home-show__facts">
+              <div>
+                <dt>Venue</dt>
+                <dd>{show.venueShort}</dd>
+              </div>
+              <div>
+                <dt>Doors</dt>
+                <dd>{show.doors}</dd>
+              </div>
+              {show.priceText && (
+                <div>
+                  <dt>Tickets</dt>
+                  <dd>{show.priceText}</dd>
+                </div>
+              )}
+            </dl>
+            <div class="show-actions">
+              <a
+                href={show.ticketUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class={buttonVariants({ variant: 'default' })}
+                data-show-tickets
+              >
+                Get tickets
+                <span class="sr-only">
+                  {' '}
+                  for {show.title} at {show.ticketSeller} (opens in a new tab)
+                </span>
+              </a>
+              {show.facebookUrl && (
+                <a href={show.facebookUrl} target="_blank" rel="noopener noreferrer" class="show-quiet-link">
+                  Facebook event<span class="sr-only"> for {show.title} (opens in a new tab)</span>
+                </a>
+              )}
+            </div>
+          </div>
+        </article>
+      ))}
+    </div>
+  </section>
+)}

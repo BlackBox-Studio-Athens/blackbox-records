@@ -4,8 +4,8 @@ import HomeHero from '@/components/editorial/HomeHero.astro';
 import NewsCard from '@/components/editorial/NewsCard.astro';
 import StorePreorderShowcase from '@/components/store/StorePreorderShowcase';
 import NewsletterSignup from '@/components/NewsletterSignup.astro';
-import HomeShowSection from '@/components/shows/HomeShowSection.astro';
-import { getUpcomingLiveShow } from '@/lib/live-show';
+import LiveShowsSection from '@/components/shows/LiveShowsSection.astro';
+import { getUpcomingLiveShows } from '@/lib/live-show';
 import SiteLayout from '@/layouts/SiteLayout.astro';
 import { buttonVariants } from '@/components/ui/button';
 import { SwipeRowDots } from '@/components/ui/swipe-row-dots';
@@ -22,7 +22,7 @@ const newsArticles = await listNewsArticles();
 const latestNewsArticles = newsArticles.slice(0, 3);
 const featuredArtistProfiles = artistProfiles.slice(0, 3);
 const homeContent = await getHomeContent();
-const upcomingShow = await getUpcomingLiveShow();
+const upcomingShows = await getUpcomingLiveShows();
 const labelSettings = await getLabelSettings();
 const homeNews = homeContent.news;
 const homeArtists = homeContent.artists;
@@ -320,7 +320,7 @@ const preorderItems = sampleChapters
     <StorePreorderShowcase client:load items={preorderItems} storeUrl={createProjectRelativeUrl('/store/')} />
   )}
 
-  {upcomingShow && <HomeShowSection show={upcomingShow} />}
+  <LiveShowsSection shows={upcomingShows} placement="home" />
 
   {homeNews && latestNewsArticles.length > 0 && (
     <section class="home-news-section layout-container mt-16" id="news">

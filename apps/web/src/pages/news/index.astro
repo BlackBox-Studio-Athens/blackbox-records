@@ -1,18 +1,32 @@
 ---
 import NewsCard from '@/components/editorial/NewsCard.astro';
 import InternalPageHero from '@/components/InternalPageHero.astro';
+import LiveShowsSection from '@/components/shows/LiveShowsSection.astro';
 import SiteLayout from '@/layouts/SiteLayout.astro';
 import { listNewsArticles } from '@/lib/catalog-data';
+import { getUpcomingLiveShows } from '@/lib/live-show';
 
-const newsArticles = await listNewsArticles();
+const [newsArticles, upcomingShows] = await Promise.all([listNewsArticles(), getUpcomingLiveShows()]);
+const hasLive = upcomingShows.length > 0;
 ---
 
 <SiteLayout
   pageTitle="News"
-  pageDescription="Release announcements and artist updates from BlackBox Records, the independent record label in Athens, Greece."
+  pageDescription="Release announcements, live shows and artist updates from BlackBox Records, the independent record label in Athens, Greece."
 >
   <InternalPageHero sectionLabel="Updates" title="News" />
-  <section class="layout-container">
+  <LiveShowsSection shows={upcomingShows} placement="news" />
+  <section class="layout-container" aria-labelledby={hasLive ? 'news-latest-heading' : undefined}>
+    {hasLive && (
+      <div class="home-section-header home-section-header--split mb-6 sm:mb-8">
+        <div class="home-section-header__lead">
+          <h2 class="home-section-header__title" id="news-latest-heading">
+            Latest
+          </h2>
+          <span class="home-section-header__rule" aria-hidden="true" />
+        </div>
+      </div>
+    )}
     <div class="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
       {newsArticles.map((newsArticle, index) => (
         <NewsCard item={newsArticle} imageLoading={index === 0 ? 'eager' : 'lazy'} imagePriority={index === 0} />

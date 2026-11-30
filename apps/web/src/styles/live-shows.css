@@ -132,6 +132,44 @@
   gap: 3rem;
 }
 
+/* Two or more upcoming shows: one row each, soonest first, divided by a hairline (owner choice A, 30 November 2026). */
+.live-shows--stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 3rem;
+}
+
+.live-shows--stacked .home-show {
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  align-items: start;
+}
+
+.live-shows--stacked .home-show + .home-show {
+  padding-top: 3rem;
+  border-top: 1px solid var(--flint-850);
+}
+
+.live-shows--stacked .home-show__title {
+  font-size: clamp(1.7rem, 3.4vw, 2.6rem);
+  text-wrap: balance;
+}
+
+.live-shows--stacked .home-show__lineup {
+  font-size: clamp(1.4rem, 2.6vw, 1.9rem);
+}
+
+/* Phones stack the poster above the facts, as for a single show. */
+@media (max-width: 47.99rem) {
+  .live-shows--stacked .home-show {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* News opens with Live; its cards follow under their own heading. */
+.live-shows-section--news {
+  margin-bottom: 4rem;
+}
+
 .home-show__poster {
   display: block;
   width: 100%;

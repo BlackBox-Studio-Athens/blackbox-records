@@ -56,7 +56,7 @@
         "./lib/item-availability.ts",
         "./lib/open-preorders.ts",
         "./lib/live-show.ts",
-        "./components/shows/HomeShowSection.astro",
+        "./components/shows/LiveShowsSection.astro",
         "./components/shows/ArtistNextShow.astro",
         "./components/shows/ReleaseShowLine.astro"
       ],

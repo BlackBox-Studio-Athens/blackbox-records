@@ -3,7 +3,7 @@ import { formatEuro } from '@blackbox/content-model';
 // The runtime renderer swaps content-reader for the published snapshot; astro:content holds the content-free build.
 import { getCollection } from '@/lib/content-reader';
 import { createArtistDetailPath, listArtistProfiles, listReleaseCatalog } from '@/lib/catalog-data';
-import { selectUpcomingShow } from '@/lib/upcoming-show';
+import { selectUpcomingShows } from '@/lib/upcoming-show';
 
 export type LiveShowAct = {
   name: string;
@@ -60,11 +60,23 @@ function sellerName(url: string) {
   }
 }
 
-/** The soonest upcoming published Show, resolved for the public placements, or null. */
-export async function getUpcomingLiveShow(now = new Date()): Promise<LiveShow | null> {
-  const entry = selectUpcomingShow(await getCollection('shows'), now);
-  if (!entry) return null;
+type ArtistProfiles = Awaited<ReturnType<typeof listArtistProfiles>>;
+type ReleaseCatalog = Awaited<ReturnType<typeof listReleaseCatalog>>;
+
+/** Every upcoming published Show, soonest first, resolved for the public placements. */
+export async function getUpcomingLiveShows(now = new Date()): Promise<LiveShow[]> {
+  const entries = selectUpcomingShows(await getCollection('shows'), now);
+  if (entries.length === 0) return [];
   const [artists, releases] = await Promise.all([listArtistProfiles(), listReleaseCatalog()]);
+  return entries.map((entry) => toLiveShow(entry, artists, releases));
+}
+
+/** The soonest upcoming published Show, or null. */
+export async function getUpcomingLiveShow(now = new Date()): Promise<LiveShow | null> {
+  return (await getUpcomingLiveShows(now))[0] ?? null;
+}
+
+function toLiveShow(entry: CollectionEntry<'shows'>, artists: ArtistProfiles, releases: ReleaseCatalog): LiveShow {
   const { data } = entry;
   const acts: LiveShowAct[] = data.lineup.map((item) => {
     const artist = item.artist
