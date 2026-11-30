@@ -15,6 +15,12 @@
 - [x] 3.2 Migrate CLI parsing and help to pinned Commander. Add and document `--yes` for writes. Check both environments, dry runs, usage errors and the PRD live gate.
 - [x] 3.3 Run the focused checks, strict OpenSpec validation and local completion checks. Record evidence in [validation.md](validation.md).
 
+## 4. Show create and publication
+
+- [x] 4.1 Add Show create with shared JSON validation, the existing confirmation gates and poster upload. Save the private revision and recover matching Shows without creating a duplicate.
+- [x] 4.2 Review and publish the exact saved Show revision through Content Publication. Report the operation ID and website status.
+- [x] 4.3 Document Show create and verify it with mocked CLI tests, changed-file lint and format, and strict OpenSpec validation. Record evidence in [validation.md](validation.md).
+
 ## Workflow follow-up
 
 - The coordinator runs the first hosted UAT check. See [local verification](validation.md).

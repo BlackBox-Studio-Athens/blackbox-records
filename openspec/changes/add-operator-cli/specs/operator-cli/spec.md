@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Let Staff operators perform selected catalog and stock operations from a local terminal using their verified Access identity.
+Let Staff operators perform selected catalog, stock and Show operations from a local terminal using their verified Access identity.
 
 ## ADDED Requirements
 
@@ -72,3 +72,24 @@ During create-mode Distro setup, the backend CMS source gateway SHALL accept a s
 - **WHEN** create-mode Distro setup omits `group` and EmDash returns it as an empty string
 - **THEN** the matching CMS source is accepted
 - **AND** a retry with the same operation ID and request reuses the saved source or replays the completed operation
+
+### Requirement: Save and publish Shows through Staff Content Publication
+
+The CLI SHALL validate Show JSON with the shared schema before remote work. Applying `show create <uat|prd>` SHALL use the normal write confirmation, upload the separate poster and save a private Show revision. `--publish` SHALL submit the reviewed revision and baseline through Content Publication and report website status. A matching title and date SHALL reuse or report the existing Show.
+
+#### Scenario: An invalid Show file names the failing fields
+
+- **WHEN** a Show field fails schema validation
+- **THEN** the CLI reports the failing field paths and makes zero remote requests
+
+#### Scenario: Save a private draft or publish it
+
+- **WHEN** the operator confirms Show create
+- **THEN** the CLI uploads the poster and saves a private Show revision
+- **AND** with `--publish`, the CLI reviews and submits that exact revision with its baseline and reports `live` only when Content Publication confirms website acceptance
+
+#### Scenario: An existing Show matches a retry
+
+- **WHEN** the workspace already contains a Show with the same title and date
+- **THEN** the CLI reports its identity without uploading another poster or creating another Show
+- **AND** if the CLI originally created the private draft, it can finish saving or publishing that draft

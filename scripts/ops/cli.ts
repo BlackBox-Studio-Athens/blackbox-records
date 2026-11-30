@@ -3,8 +3,9 @@ import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { CommanderError } from 'commander';
 import { createStaffClient, staffOrigin } from './access';
-import { OpsError, parseCommand, type WriteCommand } from './arguments';
+import { OpsError, parseCommand, type ShowCreate, type WriteCommand } from './arguments';
 import { artworkUpload } from './artwork';
+import { createShow, readShowFile } from './shows';
 import { setStock, setUpDistro } from './staff-operations';
 
 async function ask(question: string): Promise<string> {
@@ -18,12 +19,20 @@ async function ask(question: string): Promise<string> {
   }
 }
 
-function writePlan(command: WriteCommand, operationId: string): string {
+type PlannedWrite =
+  Exclude<WriteCommand, ShowCreate> | (ShowCreate & { show: Awaited<ReturnType<typeof readShowFile>> });
+
+function writePlan(command: PlannedWrite, operationId: string): string {
   const { apply, confirmLive, yes, env, ...intent } = command;
-  const details =
-    intent.action === 'stock set'
-      ? { ...intent, onlineCopies: 'Physical copies minus copies already sold and awaiting shipment, minimum zero.' }
-      : { ...intent, price: `EUR ${(intent.price / 100).toFixed(2)}` };
+  let details: object = intent;
+  if (intent.action === 'stock set') {
+    details = {
+      ...intent,
+      onlineCopies: 'Physical copies minus copies already sold and awaiting shipment, minimum zero.',
+    };
+  } else if (intent.action === 'distro create' || intent.action === 'distro setup') {
+    details = { ...intent, price: `EUR ${(intent.price / 100).toFixed(2)}` };
+  }
   return JSON.stringify(
     {
       mode: apply ? 'apply' : 'dry run',
@@ -69,12 +78,15 @@ export async function runOps(
     }
 
     const operationId = randomUUID();
-    report(writePlan(command, operationId));
+    const write = command.action === 'show create' ? { ...command, show: await readShowFile(command.file) } : command;
+    report(writePlan(write, operationId));
     if (command.apply && command.env === 'prd' && !command.confirmLive) {
       throw new OpsError('Applying to PRD requires --confirm-live.');
     }
     if (command.apply && !command.yes && !interactive) throw new OpsError('Applying requires an interactive terminal.');
-    const artwork = command.action === 'distro create' ? await artworkUpload(command.image) : undefined;
+    const artworkPath =
+      write.action === 'show create' ? write.poster : write.action === 'distro create' ? write.image : undefined;
+    const artwork = artworkPath ? await artworkUpload(artworkPath) : undefined;
     if (!command.apply) return 0;
 
     const confirmation = command.env.toUpperCase();
@@ -82,10 +94,14 @@ export async function runOps(
       throw new OpsError('Confirmation did not match. Write cancelled.');
     }
     const client = clientFor(command.env);
+    if (write.action === 'show create') {
+      if (!artwork) throw new OpsError('A poster is required.');
+      return (await createShow(client, write.show, artwork, write.publish, operationId, report)) ? 0 : 1;
+    }
     const completed =
-      command.action === 'stock set'
-        ? await setStock(client, command, operationId, report)
-        : await setUpDistro(client, command, artwork, operationId, report);
+      write.action === 'stock set'
+        ? await setStock(client, write, operationId, report)
+        : await setUpDistro(client, write, artwork, operationId, report);
     return completed ? 0 : 1;
   } catch (error) {
     if (error instanceof CommanderError) return error.exitCode;

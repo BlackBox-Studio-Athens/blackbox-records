@@ -49,10 +49,15 @@ Use `pnpm ops --help` to list commands and `pnpm ops distro create --help` to se
 pnpm ops distro create --env uat --title "Example record" --artist "Example artist" --format "Vinyl 12-inch" --price 25.00 --copies 4 --image ".\cover.webp" --alt "Front cover" --summary "Vinyl edition." --condition new
 pnpm ops distro setup --env uat --id CMS_RECORD_ID --price 25.00 --copies 4
 pnpm ops stock set --env uat --variant variant_example_standard --copies 4
+pnpm ops show create uat --file ".\show.json" --poster ".\poster.webp" --publish
 ```
 
 The CLI prints a JSON plan before each write. Add `--apply` and type `UAT` or `PRD` exactly in an interactive terminal. Add `--yes` with `--apply` to skip the prompt and terminal requirement. All PRD writes also require `--confirm-live`. The plan reports `"confirmation": "typed"` or `"confirmation": "--yes"`. A command without `--apply` stays a dry run, even with `--yes`.
 
 Add `--publish` to Distro create or setup to request shop publication after setup completes. The usual publication checks still apply. Stock counts deduct copies owed from the physical count when setting the online quantity.
 
-The CLI retries a transient write once with the same request identity. If setup or publication remains unconfirmed, use the reported operation ID to check the item. For an unconfirmed stock count, check the variant's stock history. A new invocation starts a new operation.
+For `show create`, use `uat` or `prd` as the positional environment. The JSON file contains `title`, `date` (`YYYY-MM-DD`), `doors` (`HH:MM`), `venue`, `prices` (up to four positive integers in euro cents), `ticketUrl` (HTTPS), `posterAlt`, and `lineup`. `facebookUrl` (HTTPS) and `billing` are optional. Each lineup act uses `role` (`headliner` or `opening`) and either an `artist` CMS ID or a plain `name`. An Artist Headliner may link a `release` CMS ID. Include at least one Headliner. Pass the local JPG, PNG or WebP file separately with `--poster`.
+
+With `--apply`, Show create saves a private draft. Add `--publish` to review and publish that draft through Content Publication. Linked Artists and Releases must already be on the website. `status live` confirms snapshot acceptance. For `pending` or an unconfirmed publication, check the reported operation ID in Staff publication history. A Show with the same title and date is reported before poster upload. A retry can resume a private draft created by the CLI using its saved fields and poster. Open other matching drafts in Staff to finish them.
+
+The CLI retries a transient write once with the same request identity. If Distro setup or publication remains unconfirmed, use the reported operation ID to check the item. For an unconfirmed stock count, check the variant's stock history. Each invocation has a new operation ID.

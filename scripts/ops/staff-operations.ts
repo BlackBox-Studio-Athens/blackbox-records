@@ -18,7 +18,7 @@ type SavedDistro = { title: string; format: DistroCreate['format'] };
 type DistroSource = { command: DistroCreate; image: CmsId } | { command: DistroSetup; saved: SavedDistro };
 
 // Match the title normalization and operation suffix in Staff's editorialSlug.
-function editorialSlug(title: string, operationId: string): string {
+export function editorialSlug(title: string, operationId: string): string {
   const name = title
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -65,13 +65,13 @@ export function distroSetupBody(distro: DistroSource, operationId: string) {
   };
 }
 
-function readResult<T>(schema: z.ZodType<T>, value: unknown, action: string): T {
+export function readResult<T>(schema: z.ZodType<T>, value: unknown, action: string): T {
   const result = schema.safeParse(value);
   if (!result.success) throw new OpsError(`${action} returned an unexpected result.`);
   return result.data;
 }
 
-function editorialResult<T>(schema: z.ZodType<T>, value: unknown, action: string): T {
+export function editorialResult<T>(schema: z.ZodType<T>, value: unknown, action: string): T {
   return readResult(z.object({ success: z.literal(true), data: schema }), value, action).data;
 }
 
@@ -103,7 +103,7 @@ async function readDistro(client: StaffClient, id: CmsId): Promise<SavedDistro> 
   return { title: item.data.title, format: distroFormatOf(item.data.group || item.data.format) };
 }
 
-async function uploadArtwork(client: StaffClient, body: FormData): Promise<CmsId> {
+export async function uploadArtwork(client: StaffClient, body: FormData): Promise<CmsId> {
   const response = await client.request('/_emdash/api/media', { body });
   const { item } = editorialResult(z.object({ item: z.object({ id: z.string() }) }), response, 'Artwork upload');
   return cmsIdOf(item.id);

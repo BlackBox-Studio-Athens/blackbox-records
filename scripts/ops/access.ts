@@ -28,7 +28,12 @@ type AccessDependencies = {
   wait?: (ms: number) => Promise<void>;
 };
 
-type RequestOptions = { body?: object; idempotencyKey?: string };
+type RequestOptions = {
+  body?: object;
+  idempotencyKey?: string;
+  method?: 'PUT';
+  searchParams?: URLSearchParams;
+};
 
 class UnconfirmedRequest extends OpsError {}
 
@@ -49,7 +54,13 @@ export function createStaffClient(
     return token;
   }
 
-  async function requestOnce(url: URL, token: string, body?: BodyInit, idempotencyKey?: string): Promise<unknown> {
+  async function requestOnce(
+    url: URL,
+    token: string,
+    body?: BodyInit,
+    idempotencyKey?: string,
+    method = body === undefined ? 'GET' : 'POST',
+  ): Promise<unknown> {
     const headers = new Headers({
       accept: 'application/json',
       'cf-access-token': token,
@@ -65,7 +76,7 @@ export function createStaffClient(
     let response: Response;
     try {
       response = await fetcher(url, {
-        method: body === undefined ? 'GET' : 'POST',
+        method,
         ...(body === undefined ? {} : { body }),
         headers,
         redirect: 'manual',
@@ -116,7 +127,7 @@ export function createStaffClient(
         throw new OpsError('Verified Access token did not contain an operator email.');
       }
     },
-    async request(path: string, { body, idempotencyKey }: RequestOptions = {}) {
+    async request(path: string, { body, idempotencyKey, method, searchParams }: RequestOptions = {}) {
       const url = new URL(path, origin);
       if (
         !path.startsWith('/') ||
@@ -126,12 +137,15 @@ export function createStaffClient(
         url.password ||
         url.search ||
         url.hash ||
+        (method && body === undefined) ||
+        (searchParams && (body !== undefined || url.pathname !== '/_emdash/api/blackbox/workspace')) ||
         !['/api/internal/', '/_emdash/api/'].some((prefix) => url.pathname.startsWith(prefix))
       )
         throw new OpsError('Request must use the selected HTTPS Staff API.');
 
+      if (searchParams) url.search = searchParams.toString();
       const payload = body === undefined || body instanceof FormData ? body : JSON.stringify(body);
-      const attempt = async () => requestOnce(url, await accessToken(), payload, idempotencyKey);
+      const attempt = async () => requestOnce(url, await accessToken(), payload, idempotencyKey, method);
       try {
         return await attempt();
       } catch (error) {

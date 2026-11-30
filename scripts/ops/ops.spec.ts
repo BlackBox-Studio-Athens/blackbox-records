@@ -88,6 +88,234 @@ void test('prints generated help and usage errors without starting an operation'
   assert.deepEqual(mock.cloudflaredCalls, []);
 });
 
+const showInput = {
+  title: 'BlackBox Showcase',
+  date: '2026-12-19',
+  doors: '20:30',
+  venue: 'Example Club',
+  prices: [1200, 1500],
+  ticketUrl: 'https://tickets.example.test/show',
+  facebookUrl: 'https://www.facebook.com/events/123',
+  billing: 'BlackBox presents',
+  posterAlt: 'BlackBox Showcase poster',
+  lineup: [
+    { role: 'headliner', artist: 'artist_one', release: 'release_one' },
+    { role: 'opening', name: 'Opening Act' },
+  ],
+};
+
+async function showFiles(context: { after: (cleanup: () => Promise<void>) => void }) {
+  const dir = await mkdtemp(join(tmpdir(), 'blackbox-ops-show-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'show.json');
+  const poster = join(dir, 'poster.png');
+  await writeFile(file, JSON.stringify(showInput));
+  await sharp({ create: { width: 10, height: 12, channels: 3, background: '#741343' } })
+    .png()
+    .toFile(poster);
+  return { file, options: ['--file', file, '--poster', poster] };
+}
+
+void test('parses Show create with a positional environment and the shared write flags', () => {
+  const args = ['show', 'create', 'prd', '--file', 'show.json', '--poster', 'poster.png'];
+  assert.deepEqual(parseCommand([...args, '--apply', '--publish', '--yes', '--confirm-live']), {
+    action: 'show create',
+    env: 'prd',
+    file: 'show.json',
+    poster: 'poster.png',
+    apply: true,
+    publish: true,
+    yes: true,
+    confirmLive: true,
+  });
+  assert.throws(() => parseCommand(args.toSpliced(2, 1, 'local')), /Allowed choices are uat, prd/);
+  assert.throws(() => parseCommand(args.slice(0, -2)), /required option '--poster/);
+  assert.throws(() => parseCommand([...args, '--file', 'another.json']), /repeated option --file/);
+});
+
+void test('rejects invalid Show schema fields before starting Access', async (context) => {
+  const { file, options } = await showFiles(context);
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...showInput,
+      date: '2026-02-30',
+      prices: [12.5],
+      ticketUrl: 'http://example.test',
+      lineup: [
+        { role: 'headliner', name: 'The Band', artist: 'artist_one' },
+        { role: 'opening', name: 'Opener', release: 'release_one' },
+      ],
+    }),
+  );
+  const mock = harness(() => assert.fail('Invalid Shows must never reach Staff'));
+  assert.equal(await runOps(['show', 'create', 'uat', ...options, '--apply', '--yes'], mock), 1);
+  for (const path of ['date', 'prices.0', 'ticketUrl', 'lineup.0.artist', 'lineup.1.release']) {
+    assert.ok(mock.output.join('\n').includes(`${path}: `), mock.output.join('\n'));
+  }
+  assert.deepEqual(mock.cloudflaredCalls, []);
+});
+
+void test('Show dry run prints validated data and PRD apply still requires live confirmation', async (context) => {
+  const { options } = await showFiles(context);
+  const mock = harness(() => assert.fail('Neither command should reach Staff'));
+  const deps = { ...mock, interactive: false, prompt: () => assert.fail('No confirmation prompt') };
+  const args = ['show', 'create', 'prd', ...options, '--yes', '--publish'];
+  assert.equal(await runOps(args, deps), 0, mock.output.join('\n'));
+  const plan = JSON.parse(mock.output.at(-1)!);
+  assert.equal(plan.mode, 'dry run');
+  assert.equal(plan.publish, true);
+  assert.deepEqual(plan.show, showInput);
+  assert.equal(await runOps([...args, '--apply'], deps), 1);
+  assert.match(mock.output.at(-1)!, /requires --confirm-live/);
+  assert.deepEqual(mock.cloudflaredCalls, []);
+});
+
+void test('uploads a Show poster, materializes a private draft, and confirms reviewed publication', async (context) => {
+  const { options } = await showFiles(context);
+  const requests: string[] = [];
+  const id = 'show_01J8';
+  const revision = 'show-draft-v2';
+  const baseline = 'a'.repeat(64);
+  const records = [{ collection: 'shows', recordId: id, expectedRevision: revision }];
+  const storedData = {
+    title: showInput.title,
+    date: showInput.date,
+    doors: showInput.doors,
+    venue: showInput.venue,
+    prices: showInput.prices,
+    ticket_url: showInput.ticketUrl,
+    facebook_url: showInput.facebookUrl,
+    billing: showInput.billing,
+    poster: { id: 'media_poster' },
+    poster_alt: showInput.posterAlt,
+    lineup: showInput.lineup,
+  };
+  let slug: string;
+  let operationId: string;
+  let live = false;
+  const mock = harness(async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    requests.push(`${init?.method} ${url.pathname}`);
+    assert.equal(url.origin, uat);
+    assert.equal(headers.get('X-EmDash-Request'), '1');
+    assert.equal(headers.get('cf-access-token'), token);
+    if (init?.method !== 'GET') assert.equal(headers.get('Origin'), uat);
+    switch (url.pathname) {
+      case '/_emdash/api/blackbox/workspace':
+        assert.deepEqual(Object.fromEntries(url.searchParams), { collection: 'shows', limit: '50' });
+        return editorial({ items: live ? [{ id, slug, data: storedData, publicationState: 'published' }] : [] });
+      case '/_emdash/api/media':
+        assert.ok(init?.body instanceof FormData);
+        assert.equal((init.body.get('file') as File).name, 'poster.png');
+        assert.equal((init.body.get('thumbnail') as File).type, 'image/png');
+        assert.equal(init.body.get('deduplicate'), 'true');
+        return editorial({ item: { id: 'media_poster' } });
+      case '/_emdash/api/content/shows': {
+        const body = JSON.parse(String(init?.body));
+        slug = body.slug;
+        assert.match(slug, /^blackbox-showcase-2026-12-19-[a-f0-9]{16}$/);
+        assert.deepEqual(body, { slug, data: storedData });
+        return editorial({ item: { id, slug, data: storedData, draftRevisionId: null }, _rev: 'show-v1' });
+      }
+      case `/_emdash/api/content/shows/${id}`:
+        assert.deepEqual(JSON.parse(String(init?.body)), { _rev: 'show-v1', data: storedData });
+        return editorial({ item: { id, slug, data: storedData, draftRevisionId: 'draft_01J8' }, _rev: revision });
+      case '/_emdash/api/blackbox/publication-review':
+        assert.deepEqual(JSON.parse(String(init?.body)), { records });
+        return Response.json({
+          baseline,
+          dependencies: [],
+          entries: [{ ...records[0], title: showInput.title, slug, before: null, after: storedData, issues: [] }],
+        });
+      case '/_emdash/api/blackbox/content-publications': {
+        const body = JSON.parse(String(init?.body));
+        operationId = body.id;
+        assert.match(operationId, /^[0-9a-f-]{36}$/);
+        assert.deepEqual(body, { id: operationId, baseline, records });
+        return Response.json({ id: operationId, status: 'pending' }, { status: 202 });
+      }
+      default:
+        assert.equal(url.pathname, `/_emdash/api/blackbox/publications/${operationId}`);
+        live = true;
+        return Response.json({ id: operationId, status: 'live' });
+    }
+  });
+  const args = ['show', 'create', 'uat', ...options, '--apply', '--publish'];
+  assert.equal(await runOps(args, mock), 0, mock.output.join('\n'));
+  assert.match(mock.output.at(-1)!, /status live/);
+  assert.deepEqual(requests, [
+    'GET /_emdash/api/blackbox/workspace',
+    'POST /_emdash/api/media',
+    'POST /_emdash/api/content/shows',
+    `PUT /_emdash/api/content/shows/${id}`,
+    'POST /_emdash/api/blackbox/publication-review',
+    'POST /_emdash/api/blackbox/content-publications',
+    `GET /_emdash/api/blackbox/publications/${operationId!}`,
+  ]);
+  requests.length = 0;
+  assert.equal(await runOps(args, mock), 0, mock.output.join('\n'));
+  assert.deepEqual(requests, ['GET /_emdash/api/blackbox/workspace']);
+  assert.match(mock.output.at(-1)!, /Existing Show show_01J8 \(published\)/);
+});
+
+void test('finds an existing Staff Show on a later page without uploading or replacing it', async (context) => {
+  const { options } = await showFiles(context);
+  const cursor = 'a+b/c=';
+  const requestedCursors: (string | null)[] = [];
+  const mock = harness(async (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(url.pathname, '/_emdash/api/blackbox/workspace');
+    assert.equal(init?.method, 'GET');
+    requestedCursors.push(url.searchParams.get('cursor'));
+    if (requestedCursors.length === 1) return editorial({ items: [], nextCursor: cursor });
+    return editorial({
+      items: [{ id: 'existing_show', slug: 'staff-show-slug', data: showInput, publicationState: 'draft' }],
+    });
+  });
+  assert.equal(await runOps(['show', 'create', 'uat', ...options, '--apply', '--publish', '--yes'], mock), 1);
+  assert.deepEqual(requestedCursors, [null, cursor]);
+  assert.match(mock.output.at(-1)!, /Existing Show existing_show \(draft\)/);
+});
+
+void test('rerun resumes a Show whose native create response was lost', async (context) => {
+  const { options } = await showFiles(context);
+  const id = 'partial_show';
+  let item: { id: string; slug: string; data: object } | undefined;
+  const calls: string[] = [];
+  const mock = harness(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    calls.push(`${init?.method} ${path}`);
+    if (path.endsWith('/workspace')) return editorial({ items: item ? [{ ...item, publicationState: 'draft' }] : [] });
+    if (path.endsWith('/media')) return editorial({ item: { id: 'poster_media' } });
+    if (path.endsWith('/shows')) {
+      const { slug, data } = JSON.parse(String(init?.body));
+      if (item) {
+        assert.equal(slug, item.slug);
+        return new Response(null, { status: 409 });
+      }
+      item = { id, slug, data };
+      throw new Error('Create saved but response lost');
+    }
+    assert.equal(path, `/_emdash/api/content/shows/${id}`);
+    if (init?.method === 'GET') return editorial({ item, _rev: 'v1' });
+    assert.deepEqual(JSON.parse(String(init?.body)), { _rev: 'v1', data: item?.data });
+    return editorial({ item: { ...item, draftRevisionId: 'draft_id' }, _rev: 'v2' });
+  });
+  const args = ['show', 'create', 'uat', ...options, '--apply', '--yes'];
+  assert.equal(await runOps(args, mock), 1);
+  assert.match(mock.output.at(-1)!, /HTTP 409/);
+  calls.length = 0;
+  assert.equal(await runOps(args, mock), 0, mock.output.join('\n'));
+  assert.deepEqual(calls, [
+    'GET /_emdash/api/blackbox/workspace',
+    `GET /_emdash/api/content/shows/${id}`,
+    `PUT /_emdash/api/content/shows/${id}`,
+  ]);
+  assert.match(mock.output.at(-1)!, /Show partial_show draft revision draft_id/);
+});
+
 void test('accepts only the selected HTTPS Staff origin and protected paths', async () => {
   assert.equal(staffOrigin('uat'), uat);
   assert.equal(staffOrigin('prd'), prd);

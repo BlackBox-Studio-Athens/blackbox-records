@@ -16,6 +16,8 @@ Run an operator's existing Staff operations from one local command. Preserve the
 - Create Distro artwork through EmDash's multipart media route with the original and a bounded PNG thumbnail. Use the media identity for create-mode setup. Read the saved Distro title and format for existing-mode setup.
 - During Distro create and replay, the CMS source gateway accepts the empty legacy `group` EmDash adds when the request omits it. The gateway compares all other fields using the existing normalization and retains the stored source data.
 - After completed setup, use the variant publication detail and POST its reviewed catalog and CMS revisions. For stock, read the current revision and subtract copies owed from the requested physical count to get the online quantity.
+- Validate Show JSON with the shared content schema before Access. Use the Staff workspace to find matching titles and dates and derive a stable slug for native create and retry. Upload the poster and materialize the private revision through the same save sequence as the Staff editor.
+- For Show publication, review the saved revision against the accepted baseline. Submit only that record and baseline to Content Publication. Use the journal to confirm website acceptance.
 - Retry a transient, replayable request once with the same body and identity. Deduplicate uploads using the existing media option. Report the relevant operation ID and status without printing raw service responses or stock idempotency keys.
 
 ## Risks and Trade-offs

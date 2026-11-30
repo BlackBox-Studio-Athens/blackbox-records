@@ -63,7 +63,8 @@ export type DistroCreate = DistroOptions & {
 };
 export type DistroSetup = DistroOptions & { action: 'distro setup'; id: CmsId };
 export type StockSet = WriteOptions & { action: 'stock set'; variant: VariantId; copies: Copies };
-export type WriteCommand = DistroCreate | DistroSetup | StockSet;
+export type ShowCreate = WriteOptions & { action: 'show create'; file: string; poster: string; publish: boolean };
+export type WriteCommand = DistroCreate | DistroSetup | StockSet | ShowCreate;
 type OpsCommand =
   WriteCommand | { action: 'login'; env: OperatorEnvironment } | { action: 'whoami'; env: OperatorEnvironment };
 
@@ -94,13 +95,17 @@ function environmentOption(): Option {
   return new Option('--env <uat|prd>', 'Staff environment.').choices(environments).makeOptionMandatory();
 }
 
-function writeOptions(command: Command): Command {
+function confirmationOptions(command: Command): Command {
   return command
-    .addOption(environmentOption())
-    .requiredOption('--copies <n>', 'Physical copies, from 0 to 2147483647.')
     .option('--apply', 'Apply the write. Without this flag, show a dry-run plan.')
     .option('--yes', 'Skip typed confirmation and the terminal requirement when applying.')
     .option('--confirm-live', 'Required when applying to PRD.');
+}
+
+function writeOptions(command: Command): Command {
+  return confirmationOptions(
+    command.addOption(environmentOption()).requiredOption('--copies <n>', 'Physical copies, from 0 to 2147483647.'),
+  );
 }
 
 function distroOptions(command: Command): Command {
@@ -178,7 +183,23 @@ export function parseCommand(
       };
     });
 
-  for (const leaf of [whoami, create, setup, set]) {
+  const show = program.command('show').description('Add live Shows to Staff.');
+  const createShow = confirmationOptions(show.command('create').description('Create a Show draft.'))
+    .addArgument(new Argument('<uat|prd>', 'Staff environment.').choices(environments))
+    .requiredOption('--file <path>', 'Path to the Show JSON file.')
+    .requiredOption('--poster <path>', 'Path to the poster image.')
+    .option('--publish', 'Request Content Publication after saving the draft.')
+    .action((env: string, values: Record<string, unknown>) => {
+      command = {
+        action: 'show create',
+        ...writeFlags({ ...values, env }),
+        file: required(values.file, 'file'),
+        poster: required(values.poster, 'poster'),
+        publish: values.publish === true,
+      };
+    });
+
+  for (const leaf of [whoami, create, setup, set, createShow]) {
     for (const option of leaf.options) {
       const flag = option.long;
       if (!flag) continue;
