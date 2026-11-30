@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths-ignore: [docs/**, openspec/**, '*.md', LICENSE]
+  workflow_dispatch:
 permissions:
   contents: read
 env:
@@ -10,9 +11,10 @@ env:
   UAT_PUBLIC_BACKEND_BASE_URL: ${{ vars.UAT_PUBLIC_BACKEND_BASE_URL }}
   SOURCE_SHA: ${{ github.sha }}
 jobs:
-  # Pushing to main deploys UAT only: the build and the static checks gate the deploy. Both browser suites run beside
-  # it on every push and gate PRD promotion, a separate manual run of promote-prd.yml.
+  # On main, the build and static checks gate the UAT deploy. The browser suites run beside it and gate
+  # PRD promotion of push runs through the separate promote-prd.yml workflow.
   check-candidate:
+    if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -23,6 +25,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # GitHub expression comparisons ignore case. Check the exact ref before allowing deployment.
+      - name: Require the main branch
+        run: '[[ "$GITHUB_REF" == refs/heads/main ]]'
       - &checkout
         name: Checkout
         uses: actions/checkout@v7.0.1
@@ -60,6 +65,7 @@ jobs:
   # Journey-only browser gate: routes, shell navigation and player, cart to checkout and payment, withdrawal, and
   # email preferences in Chromium desktop, Chromium phone and WebKit phone. Layout, typography and motion are not gated.
   e2e:
+    if: github.ref == 'refs/heads/main'
     concurrency:
       group: ci-${{ github.ref }}-e2e
       cancel-in-progress: true
@@ -96,6 +102,7 @@ jobs:
   # Builds the PRD staff app and checks previews in Chromium beside the deploy; offline, so it holds no credential.
   # The preview policy checks both engines.
   staff-previews:
+    if: github.ref == 'refs/heads/main'
     concurrency:
       group: ci-${{ github.ref }}-staff-previews
       cancel-in-progress: true
@@ -128,6 +135,7 @@ jobs:
           retention-days: 7
   # Content-free: the renderer reads its accepted snapshot at runtime, so the build holds no CMS credential or content.
   build-uat:
+    if: github.ref == 'refs/heads/main'
     concurrency:
       group: ci-${{ github.ref }}-build-uat
       cancel-in-progress: true
@@ -153,8 +161,9 @@ jobs:
           if-no-files-found: error
           compression-level: 1
           retention-days: 3
-  # One serialized mutation per push: a newer push replaces a waiting run and never cancels one that is deploying.
+  # A newer release run can replace a waiting deploy and never cancels one that is deploying.
   deploy-uat:
+    if: github.ref == 'refs/heads/main'
     needs: [check-candidate, build-uat]
     concurrency:
       group: release-uat

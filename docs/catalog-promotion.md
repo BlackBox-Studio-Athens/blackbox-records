@@ -125,4 +125,6 @@ Reset recovery is an exceptional operator repair from reviewed backups and provi
 
 Rerun the failed **Release BlackBox** run within three days (otherwise push again), or push a fix, after correcting a reported problem. Stable Product identities and Product-scoped Price checks allow interrupted new-item creation to resume. Stripe idempotency keys are additional protection, not permanent deduplication.
 
+If the fix touched only ignored paths, release to UAT with `gh workflow run pages.yml --ref main` (**Release BlackBox**).
+
 The workflow summary records completed stages. Stripe, D1, Workers, and static hosts are separate systems: this is a readiness gate, not an atomic deployment. Releases are additive; the existing frontend stays until its replacement deploys.

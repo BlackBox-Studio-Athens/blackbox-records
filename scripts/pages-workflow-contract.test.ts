@@ -16,6 +16,7 @@ type Step = {
 };
 type Job = {
   name?: string;
+  if?: string;
   environment?: unknown;
   concurrency?: Concurrency;
   strategy?: unknown;
@@ -122,13 +123,37 @@ describe('Release workflow invariants', () => {
         expect(text, file).not.toMatch(/secrets\.PRD_\w+|catalog-promotion-prd/);
   });
 
-  it('starts the release only from main pushes, decided by changed paths and with no manual or message-driven entry', () => {
-    const { definition, text } = workflows.find(({ file }) => file === 'pages.yml')!;
+  it('starts the same UAT jobs on main for filtered pushes and manual runs without inputs', () => {
+    const { definition, jobs, text } = workflows.find(({ file }) => file === 'pages.yml')!;
     expect(definition.on).toEqual({
       push: { branches: ['main'], 'paths-ignore': ['docs/**', 'openspec/**', '*.md', 'LICENSE'] },
+      workflow_dispatch: null,
     });
+    for (const [name, job] of jobs) expect(job.if, name).toBe("github.ref == 'refs/heads/main'");
     expect(text).not.toMatch(
-      /head_commit|commit\.message|github\.event\.commits|workflow_dispatch|artifact_commit_sha|candidate_run_id|confirm_code_promotion/,
+      /head_commit|commit\.message|github\.event\b|github\.event_name|artifact_commit_sha|candidate_run_id|confirm_code_promotion/,
+    );
+  });
+
+  it('requires the exact main ref before the checks can unlock the UAT deploy', () => {
+    const release = workflows.find(({ file }) => file === 'pages.yml')!.definition.jobs;
+    const guard = release['check-candidate'].steps?.[0];
+    expect(guard?.name).toBe('Require the main branch');
+    for (const [ref, status] of [
+      ['refs/heads/main', 0],
+      ['refs/heads/Main', 1],
+      ['refs/tags/main', 1],
+    ] as const) {
+      expect(spawnSync('bash', ['-c', guard!.run!], { env: { ...process.env, GITHUB_REF: ref } }).status, ref).toBe(
+        status,
+      );
+    }
+    expect(release['deploy-uat']).toMatchObject({
+      needs: ['check-candidate', 'build-uat'],
+      concurrency: { group: 'release-uat', 'cancel-in-progress': false },
+    });
+    expect(release['deploy-uat'].steps?.find((step) => step.name === 'Verify UAT mutation preconditions')?.run).toBe(
+      'node scripts/release-candidate.mjs verify uat',
     );
   });
 
