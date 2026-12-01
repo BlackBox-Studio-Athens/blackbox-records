@@ -9,7 +9,7 @@ test('shell portal forms mount again with clean state when cached pages return',
   const island = page.locator('[data-newsletter-form]');
   const email = island.getByRole('textbox', { name: 'Email address' });
   const primary = page.getByRole('navigation', { name: 'Primary' });
-  const home = page.getByRole('banner').getByRole('link', { name: 'BlackBox Records' });
+  const home = page.getByRole('banner').getByRole('link', { name: 'BlackBox Records', exact: true });
   const about = primary.getByRole('link', { name: 'Who we are' });
 
   async function subscribe(address: string) {
