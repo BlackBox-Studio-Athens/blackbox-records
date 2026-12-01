@@ -12,7 +12,8 @@ env:
   SOURCE_SHA: ${{ github.sha }}
 jobs:
   # On main, the build and static checks gate the UAT deploy. The browser suites run beside it and gate
-  # PRD promotion of push runs through the separate promote-prd.yml workflow.
+  # PRD promotion of push runs through the separate promote-prd.yml workflow. A manual run deploys UAT but
+  # cannot be promoted: push again before promoting.
   check-candidate:
     if: github.ref == 'refs/heads/main'
     strategy:
