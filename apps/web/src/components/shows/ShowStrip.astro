@@ -1,30 +1,61 @@
 ---
+import { cn } from '@/components/ui/utils';
 import type { LiveShow } from '@/lib/live-show';
 
 interface Props {
-  show: LiveShow;
+  /** Upcoming shows, soonest first. */
+  shows: LiveShow[];
 }
 
-const { show } = Astro.props;
-const lineup = [
-  show.headliners.map((act) => act.name).join(' / '),
-  show.openers.length ? `+ ${show.openers.map((act) => act.name).join(' + ')}` : '',
-]
-  .filter(Boolean)
-  .join(' ');
+const { shows } = Astro.props;
+// Two or more shows loop right to left (owner choice D, 1 December 2026); one show stays still.
+const looping = shows.length > 1;
+// Repeats keep the track wider than wide screens while it moves one run to the left; only the first is announced.
+const runs = looping ? [false, true, true, true] : [false];
+const lineup = (show: LiveShow) =>
+  [
+    show.headliners.map((act) => act.name).join(' / '),
+    show.openers.length ? `+ ${show.openers.map((act) => act.name).join(' + ')}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 ---
 
-{/* A new tab keeps the player session; the shell does not intercept external links. */}
-<a
-  class="show-strip show-kick"
-  href={show.ticketUrl}
-  target="_blank"
-  rel="noopener noreferrer"
-  aria-label={`${show.title}, ${show.fullDayLabel}, ${show.venue}: get tickets at ${show.ticketSeller} (opens in a new tab)`}
+<div
+  class={cn('show-strip show-kick', looping && 'show-strip--ticker')}
+  style={looping ? `--show-strip-loop: ${shows.length * 15}s` : undefined}
   data-show-strip
 >
-  <span class="show-kick--amber">Live · {show.dayLabel}</span>
-  {lineup && <span class="show-strip__lineup">{lineup}</span>}
-  <span class="show-strip__venue">{show.venueShort}</span>
-  <span class="show-strip__tickets">Tickets</span>
-</a>
+  <div class="show-strip__track">
+    {runs.map((repeat) => (
+      <div class="show-strip__run" aria-hidden={repeat ? 'true' : undefined}>
+        {shows.map((show) => (
+          <>
+            {/* A new tab keeps the player session; the shell does not intercept external links. */}
+            <a
+              class="show-strip__show"
+              href={show.ticketUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              tabindex={repeat ? -1 : undefined}
+              aria-label={`${show.title}, ${show.fullDayLabel}, ${show.venue}: get tickets at ${show.ticketSeller} (opens in a new tab)`}
+            >
+              <span class="show-kick--amber">
+                <span class="show-strip__live">Live · </span>
+                {show.dayLabel}
+              </span>
+              {lineup(show) && <span class="show-strip__lineup">{lineup(show)}</span>}
+              <span class="show-strip__venue">{show.venueShort}</span>
+              <span class="show-strip__tickets">Tickets</span>
+            </a>
+            {looping && (
+              <span class="show-strip__divider" aria-hidden="true">
+                ✦
+              </span>
+            )}
+          </>
+        ))}
+      </div>
+    ))}
+  </div>
+</div>

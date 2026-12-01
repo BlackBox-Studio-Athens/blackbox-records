@@ -26,6 +26,8 @@
 - [x] 5.2 Rename `HomeShowSection` to `LiveShowsSection` with `placement` `home` or `news`; render one row per upcoming show, 300px poster rows when there are two or more, and place it on Home before News and on the News page before the cards under a Latest heading. Verify by Local captures of News and Home at 1440px and 390px with Vol. I and Vol. II.
 - [x] 5.3 Point the Artist Next show box and the Release show line at the soonest upcoming show that includes the Artist or Release. Verify by code review against requirement "The site selects upcoming shows by date".
 - [x] 5.4 Publish Vol. II through `pnpm ops show create` in UAT, accept it there, then PRD after the code release. Record operation and publication ids in validation.md.
+- [x] 5.5 Add the Athens calendar day to the persisted HTML cache identity and ETag. Verify that the renderer retires the prior day's HTML and renders again at 22:00 UTC on 5 December 2026 without a publication or release.
+- [x] 5.6 Make the header strip loop every upcoming show (owner choice D): one link per show, hidden repeats, pause under pointer or focus, still with reduced motion, unchanged for one show. Verify by Local captures at 1440px and 390px, moving and with reduced motion.
 
 ## 4. Integration and evidence
 

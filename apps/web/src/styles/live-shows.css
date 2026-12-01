@@ -81,7 +81,34 @@
   }
 }
 
-.show-strip > * {
+/* One show: the whole strip is its link. */
+.show-strip__track {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.show-strip__run {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+}
+
+.show-strip__show {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-width: 0;
+  height: 100%;
+  color: inherit;
+  text-decoration: none;
+}
+
+.show-strip__show > * {
   flex-shrink: 0;
 }
 
@@ -98,13 +125,64 @@
   text-underline-offset: 4px;
 }
 
-.show-strip:hover .show-strip__tickets {
+.show-strip__show:hover .show-strip__tickets {
   text-decoration-color: currentColor;
 }
 
-.show-strip:focus-visible {
+.show-strip__show:focus-visible {
   outline: 2px solid var(--amber-500);
   outline-offset: -2px;
+}
+
+/* Two or more shows: a ticker that loops right to left and pauses under the pointer or keyboard focus. */
+.show-strip--ticker {
+  justify-content: flex-start;
+  padding: 0;
+}
+
+.show-strip--ticker .show-strip__track,
+.show-strip--ticker .show-strip__run,
+.show-strip--ticker .show-strip__show {
+  flex: none;
+}
+
+.show-strip--ticker .show-strip__track {
+  width: max-content;
+}
+
+.show-strip__divider {
+  margin: 0 28px;
+  color: var(--flint-700);
+}
+
+@keyframes show-strip-loop {
+  to {
+    transform: translateX(-25%);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .show-strip--ticker .show-strip__track {
+    animation: show-strip-loop var(--show-strip-loop) linear infinite;
+  }
+
+  .show-strip--ticker:hover .show-strip__track,
+  .show-strip--ticker:focus-within .show-strip__track {
+    animation-play-state: paused;
+  }
+}
+
+/* Reduced motion: the shows stand still side by side, without lineups. */
+@media (prefers-reduced-motion: reduce) {
+  .show-strip--ticker {
+    justify-content: center;
+  }
+
+  .show-strip--ticker .show-strip__run[aria-hidden],
+  .show-strip--ticker .show-strip__divider:last-child,
+  .show-strip--ticker .show-strip__lineup {
+    display: none;
+  }
 }
 
 @media (max-width: 39.99rem) {
@@ -116,6 +194,31 @@
 
   .show-strip__lineup {
     display: none;
+  }
+
+  .show-strip__show {
+    gap: 10px;
+  }
+
+  .show-strip__divider {
+    margin: 0 20px;
+  }
+
+  /* The phone run is shorter, so it loops faster to keep the same reading speed. */
+  .show-strip--ticker .show-strip__track {
+    animation-duration: calc(var(--show-strip-loop) * 0.6);
+  }
+}
+
+/* Still phone strip: dates and Tickets only, so both shows fit one line. */
+@media (max-width: 39.99rem) and (prefers-reduced-motion: reduce) {
+  .show-strip--ticker .show-strip__venue,
+  .show-strip--ticker .show-strip__live {
+    display: none;
+  }
+
+  .show-strip--ticker .show-strip__divider {
+    margin: 0 12px;
   }
 }
 

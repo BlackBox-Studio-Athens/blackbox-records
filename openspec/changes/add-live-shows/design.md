@@ -62,7 +62,7 @@ The approved visuals are the captured C screens on the Design canvas (see propos
 
 - **Option A, poster rows**, over a text-first gig listing (B) and a side-by-side poster wall (C). With two or more shows each show takes a row with a 300px poster; one show keeps the approved 420px layout.
 - **Live inside News**, not a separate Live page: News opens with the same Live section as Home, then the news cards under Latest. This is a placement on the News page, not the discarded News-post direction.
-- **Both shows on Home**, soonest first, Vol. II below Vol. I. The header strip keeps one show, the soonest.
+- **Both shows on Home**, soonest first, Vol. II below Vol. I. The header strip first kept one show, the soonest. After the PRD release the owner chose option D (1 December 2026): with two or more shows the strip loops them right to left, each with its own Tickets link. It pauses under the pointer or keyboard focus and stands still with reduced motion. With one show it is unchanged.
 - **A static poster (M0)** over a slow push (M1) or print flicker (M2). Vol. I had no motion either.
 
 `selectUpcomingShows` returns every upcoming Show in date and title order; `selectUpcomingShow` is its first item. `HomeShowSection` became `LiveShowsSection` with a `placement` of `home` or `news`. Artist and Release placements take the soonest show that includes them, so an Artist in only the later show is still announced.
@@ -71,6 +71,7 @@ The approved visuals are the captured C screens on the Design canvas (see propos
 
 - [Hosted CMS stores lack the collection until preparation runs] → The release runbook already runs `cms:catalog-schema`. The UAT release comes first. Content entry starts only after preparation succeeds.
 - [Edge cache shows an expired show for up to 60 seconds after midnight in Athens] → Accepted; the show is over by then.
+- [Persisted HTML could keep an expired Show after edge revalidation] → Include the Athens calendar day (`YYYY-MM-DD`) in the renderer's lookup key, retirement prefix and ETag. The first request that reaches the renderer on the new day retires the previous day's rows and renders fresh HTML. Renders that cross midnight return `no-store`.
 - [The strip makes the fixed header taller on every page] → Kept to one 36px line. The owner can drop it on phones later by removing one breakpoint rule.
 - [A Release unpublished later breaks a published Show's link] → Snapshot validation rejects that candidate, so staff must update the Show in the same review.
 - [5 December deadline] → Vol. I placements depend on UAT and PRD releases plus content publication. Those steps need separate owner authorization.

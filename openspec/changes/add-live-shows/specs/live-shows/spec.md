@@ -22,19 +22,19 @@ A published Show SHALL have a title, a calendar date, a venue name, a doors time
 
 ### Requirement: The site selects upcoming shows by date
 
-A published Show SHALL be upcoming from render time until its date passes in Europe/Athens; upcoming Shows order by date, then title. The header strip SHALL present the soonest one, and Home and News SHALL list all of them. Artist and Release placements SHALL use the soonest one that includes them. With none upcoming, no placement SHALL render or reserve space.
+A published Show SHALL be upcoming from render time until its date passes in Europe/Athens; upcoming Shows order by date, then title. The header strip, Home and News SHALL present all of them. Artist and Release placements SHALL use the soonest one that includes them. With none upcoming, no placement SHALL render or reserve space.
 
 #### Scenario: Two shows are upcoming
 
 - **WHEN** Vol. I (5 December) and Vol. II (19 December) are published and today is 30 November in Athens
-- **THEN** the header strip shows Vol. I
+- **THEN** the header strip loops Vol. I, then Vol. II
 - **AND** Home and News show Vol. I, then Vol. II below it.
 
 #### Scenario: The show day ends
 
-- **WHEN** a page renders on 6 December 2026 in Athens
+- **WHEN** a page is requested on 6 December 2026 in Athens, with no new publication or release since 5 December
 - **THEN** Vol. I appears in no placement
-- **AND** Vol. II takes the header strip and is the only show on Home and News.
+- **AND** the header strip stands still with Vol. II alone, and Vol. II is the only show on Home and News.
 
 #### Scenario: An Artist plays only the later show
 
@@ -46,9 +46,9 @@ A published Show SHALL be upcoming from render time until its date passes in Eur
 - **WHEN** no published Show is dated today or later
 - **THEN** the header strip, Home and News Live sections, Next show box and release-show line are absent.
 
-### Requirement: A one-line strip announces the show above the header
+### Requirement: A one-line strip announces the shows above the header
 
-The persistent header SHALL show a single-line strip linking to the ticket link. It SHALL contain, in order: Live with the weekday and date, the lineup (Headliners, then + Opening acts), the venue name, and Tickets. Below 40rem the lineup SHALL be omitted. The strip SHALL never wrap to a second line. Its accessible name SHALL include the show title, date and that it opens the ticket seller.
+The persistent header SHALL show a single-line strip. Each upcoming Show SHALL be one link to its ticket link, containing, in order: Live with the weekday and date, the lineup (Headliners, then + Opening acts), the venue name, and Tickets. Below 40rem the lineup SHALL be omitted. The strip SHALL never wrap to a second line. Each link's accessible name SHALL include the show title, date and that it opens the ticket seller.
 
 #### Scenario: Desktop strip
 
@@ -59,6 +59,26 @@ The persistent header SHALL show a single-line strip linking to the ticket link.
 
 - **WHEN** the viewport is 390px wide
 - **THEN** the strip reads Live · Sat 05 Dec, AN Club, Tickets on one line with no lineup.
+
+### Requirement: Several shows loop in the strip
+
+With one upcoming Show, the strip SHALL stand still and the whole strip SHALL be its link. With two or more (owner choice D, 1 December 2026), the Shows SHALL loop right to left, soonest first, divided by a star, and the loop SHALL pause under the pointer or keyboard focus. Repeats that keep the loop continuous SHALL be hidden from assistive technology and the tab order.
+
+#### Scenario: Two shows loop
+
+- **WHEN** Vol. I and Vol. II are upcoming
+- **THEN** the strip moves Vol. I, then Vol. II, then Vol. I again from right to left without a gap
+- **AND** the movement stops while the pointer is over the strip or a strip link has keyboard focus
+- **AND** a screen reader announces two links, one per Show.
+
+### Requirement: The strip stands still for reduced motion
+
+When the visitor prefers reduced motion, several Shows SHALL stand still side by side without lineups. Below 40rem they SHALL also drop Live and the venue, so the strip stays on one line.
+
+#### Scenario: Reduced motion with two shows
+
+- **WHEN** the visitor prefers reduced motion on a 390px viewport
+- **THEN** the strip stands still and reads Sat 05 Dec, Tickets, then Sat 19 Dec, Tickets on one line.
 
 ### Requirement: Home presents the show with its full poster
 

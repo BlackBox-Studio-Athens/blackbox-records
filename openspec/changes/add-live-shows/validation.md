@@ -76,3 +76,18 @@ Approved design: direction C with Home option 2b (owner, 10 November 2026). The 
 - PRD content (1 December 2026): `pnpm ops show create prd --publish --apply --yes --confirm-live` created Show `01M8S2ZSFKWFVP2CST5V2DAG0A` (poster media `01M8S2ZRM3YY064Y4QFPQHNKQ0`, draft revision `01M8S2ZTBJG2KEG3VDHTGSH65K`). Content Publication `65f02401-66e6-4a4a-9b1d-68d09a20afda` reported `live`.
 - PRD hosted check: https://blackboxrecordsathens.com/news/ and Home render `live-shows--stacked` with "BlackBox Showcase Vol. I, Sat 05 Dec 2026" then "BlackBox Records Showcase Vol. II, Sat 19 Dec 2026". Both posters load at 1280px desktop in the in-app browser. The PRD phone layout was not checked.
 - Open: owner visual acceptance of the hosted PRD result. The titles differ in form ("BlackBox Showcase Vol. I" against "BlackBox Records Showcase Vol. II"); the owner decides whether to align them.
+
+## Persisted HTML rollover at Athens midnight
+
+- Local CMS/publication cache check on the uncommitted changes based on `548b046b`. `pnpm test apps/backend/src/cms/public-runtime.test.ts` passed all eight affected Nx tasks without cache hits.
+- The workerd test serves the persisted row before 22:00 UTC on 5 December 2026. At 22:00 UTC the old ETag returns 200 with a new ETag, the render count rises by one and SQLite contains only the 6 December row. The release, snapshot and pre-order projection are the same in both requests.
+- `pnpm openspec -- validate add-live-shows --strict` exited 1. It flagged the concurrently edited header-strip requirement in `specs/live-shows/spec.md` for exceeding 500 characters. The requirement was then split into three (strip, loop, reduced motion), and strict validation passes.
+- Whole-tree validation and hosted rollover are unverified. Local `pnpm validate` formats all changed files in place, including the concurrent edits outside this task.
+
+## Header strip loops every upcoming show (owner choice D, 1 December 2026)
+
+- The owner reported that the PRD strip showed only Vol. I. The strip followed the spec, which announced only the soonest show. The owner chose option D (a looping ticker) from five mockups and asked that the site fall back to Vol. II alone after 5 December.
+- Local captures (astro dev, local content with Vol. I and Vol. II, Chromium via Playwright, News): at 1440px two frames 3 s apart show about 139 px of movement, about 46 px/s. The loop stops under hover. At 390px the lineups are absent and the strip stays 36 px high. With reduced motion there is no animation: both shows fit one line at 1440px, and at 390px it reads Sat 05 Dec, Tickets, Sat 19 Dec, Tickets. The header height stays 117 px.
+- Screen readers get two strip links, one per show; the three repeats are `aria-hidden` and out of the tab order. A single show was checked by trimming the live DOM in the in-app browser: it stays centred and the whole strip is its link.
+- `pnpm test` on `ShowStrip.astro` and `Header.astro` separately: 8 of 8 affected Nx tasks passed each time. ESLint on the changed web and runtime files: no issues. Passing several non-test files to one `pnpm test` call makes Vitest filter on them and find no tests; that run's failures were not code failures.
+- Not verified: WebKit, real phones, touch pause (the loop pauses only under pointer or keyboard focus), hosted UAT and PRD rendering.
