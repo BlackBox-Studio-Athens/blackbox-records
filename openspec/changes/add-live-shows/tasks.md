@@ -25,7 +25,7 @@
 - [x] 5.1 Add `selectUpcomingShows` (all upcoming, date then title) and `getUpcomingLiveShows`; keep `selectUpcomingShow` as its first item. Verify with the `upcoming-show` unit test for Vol. I and Vol. II around 5 and 19 December.
 - [x] 5.2 Rename `HomeShowSection` to `LiveShowsSection` with `placement` `home` or `news`; render one row per upcoming show, 300px poster rows when there are two or more, and place it on Home before News and on the News page before the cards under a Latest heading. Verify by Local captures of News and Home at 1440px and 390px with Vol. I and Vol. II.
 - [x] 5.3 Point the Artist Next show box and the Release show line at the soonest upcoming show that includes the Artist or Release. Verify by code review against requirement "The site selects upcoming shows by date".
-- [ ] 5.4 Publish Vol. II through `pnpm ops show create` in UAT, accept it there, then PRD after the code release. Record operation and publication ids in validation.md.
+- [x] 5.4 Publish Vol. II through `pnpm ops show create` in UAT, accept it there, then PRD after the code release. Record operation and publication ids in validation.md.
 
 ## 4. Integration and evidence
 
