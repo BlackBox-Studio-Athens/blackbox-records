@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { astro, FetchState } from 'astro/fetch';
 import { cf, finalize } from '@astrojs/cloudflare/fetch';
-import { isCmsCollection, type ContentSnapshot } from '@blackbox/content-model';
+import { isCmsCollection, type ContentSnapshot, type IsoDate } from '@blackbox/content-model';
 import { z } from 'zod';
 import { publishedContext } from './published-reader';
 import { readBoundedText } from './preview-content';
@@ -35,6 +35,20 @@ import {
 declare const PUBLIC_RELEASE_IDENTITY: { sha: string; runId: string; runNumber: number };
 declare const PUBLIC_BOOTSTRAP: PublicationPointer | null;
 declare const PUBLIC_BASE_PATH: string;
+
+const athensDateFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Athens',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+function athensToday(): IsoDate {
+  const parts = athensDateFormat.formatToParts(Date.now());
+  const get = (type: 'year' | 'month' | 'day') => parts.find((part) => part.type === type)!.value;
+  return `${get('year')}-${get('month')}-${get('day')}` as IsoDate;
+}
+
 type Bindings = {
   MEDIA: R2Bucket;
   ASSETS: Fetcher;
@@ -101,6 +115,10 @@ export class PublicSiteRuntime extends DurableObject<Bindings> {
     return (this.pages ??= new PublicRenderCache(this.ctx.storage.sql));
   }
 
+  private renderCachePrefix(snapshotSha256: string, preorderIdentity: string, day = athensToday()) {
+    return `${PUBLIC_RELEASE_IDENTITY.sha}/${snapshotSha256}/${preorderIdentity}/${day}/`;
+  }
+
   // Without a usable stored projection, pages render with no pre-order claims.
   private preorders(): { projection: PublishedPreorders | null; identity: string } {
     try {
@@ -125,9 +143,7 @@ export class PublicSiteRuntime extends DurableObject<Bindings> {
     const accepted = publicationPointerSchema.parse(pointer);
     await this.selection.invalidate(accepted);
     try {
-      this.renderCache().retain(
-        `${PUBLIC_RELEASE_IDENTITY.sha}/${accepted.snapshotSha256}/${this.preorders().identity}/`,
-      );
+      this.renderCache().retain(this.renderCachePrefix(accepted.snapshotSha256, this.preorders().identity));
     } catch {
       console.warn('Public render cache unavailable');
     }
@@ -290,15 +306,17 @@ export class PublicSiteRuntime extends DurableObject<Bindings> {
           { headers: { 'Cache-Control': 'no-store', 'X-Content-SHA256': pointer.snapshotSha256 } },
         );
       const preorders = this.preorders();
-      const key = `${PUBLIC_RELEASE_IDENTITY.sha}/${pointer.snapshotSha256}/${preorders.identity}/${url.origin}${url.pathname}`;
+      const renderDay = athensToday();
+      const prefix = this.renderCachePrefix(pointer.snapshotSha256, preorders.identity, renderDay);
+      const pageUrl = `${url.origin}${url.pathname}`;
       // Unversioned Local builds share the zero SHA; retained HTML would reference a previous build's assets.
       const versioned = PUBLIC_RELEASE_IDENTITY.sha !== '0'.repeat(40);
       let cached;
       try {
         if (versioned && !url.search) {
           const pages = this.renderCache();
-          pages.retain(`${PUBLIC_RELEASE_IDENTITY.sha}/${pointer.snapshotSha256}/${preorders.identity}/`);
-          cached = pages.get(key);
+          pages.retain(prefix);
+          cached = pages.get(prefix + pageUrl);
         }
       } catch {
         console.warn('Public render cache unavailable');
@@ -311,7 +329,7 @@ export class PublicSiteRuntime extends DurableObject<Bindings> {
       }
       const { snapshot, pointer: selectedPointer } = await this.selection.content();
       // A refresh may have completed while reading the cache; render and identity must use the same snapshot.
-      const renderKey = `${PUBLIC_RELEASE_IDENTITY.sha}/${selectedPointer.snapshotSha256}/${preorders.identity}/${url.origin}${url.pathname}`;
+      const renderKey = this.renderCachePrefix(selectedPointer.snapshotSha256, preorders.identity, renderDay) + pageUrl;
       const response = await this.render(new Request(url, { method: 'GET' }), snapshot, preorders.projection);
       const headers = new Headers(response.headers);
       const contentType = headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
@@ -344,11 +362,12 @@ export class PublicSiteRuntime extends DurableObject<Bindings> {
         );
       }
       const body = await readBoundedText(response.body, 4 * 1024 * 1024);
-      // Activation or a pushed projection can retire this render while its body is being read, after the edge purge.
+      // Publication, projection changes or Athens midnight can retire a render while its body is being read.
       if (
         cacheable &&
         ((await this.selection.selected()).pointer.snapshotSha256 !== selectedPointer.snapshotSha256 ||
-          this.preorders().identity !== preorders.identity)
+          this.preorders().identity !== preorders.identity ||
+          athensToday() !== renderDay)
       ) {
         cacheable = false;
         headers.set('Cache-Control', 'no-store');

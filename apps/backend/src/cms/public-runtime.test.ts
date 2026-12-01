@@ -27,7 +27,7 @@ it.each(['uat', 'local'] as const)(
         export { PublicImageRenderer } from './public-runtime';
         export class TestPublicSiteRuntime extends PublicSiteRuntime {
           seed(snapshot) {
-            this.renderCache().put('${release}/' + snapshot + '/none/http://site.invalid/', {
+            this.renderCache().put(this.renderCachePrefix(snapshot, 'none') + 'http://site.invalid/', {
               body: 'Persisted ' + snapshot, status: 200,
               headers: [['Content-Type', 'text/html'], ['Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=30'], ['ETag', 'W/"' + snapshot + '"']],
             });
@@ -208,7 +208,7 @@ it.each(['uat', 'local'] as const)(
   30_000,
 );
 
-it('reuses published HTML through the public gateway and retires it on publication or projection change', async () => {
+it('reuses published HTML and retires it on publication, projection change or Athens midnight', async () => {
   const require = createRequire(createRequire(import.meta.url).resolve('wrangler/package.json'));
   const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
   const { build } = require('esbuild');
@@ -265,6 +265,7 @@ it('reuses published HTML through the public gateway and retires it on publicati
         export class TestPublicSiteRuntime extends PublicSiteRuntime {
           keys() { return this.ctx.storage.sql.exec('SELECT key FROM public_render_cache ORDER BY key').toArray(); }
           restart() { this.ctx.abort(); }
+          setClock(instant) { Date.now = () => instant; }
         }
         let purges = 0;
         export default { async fetch(request, env, ctx) {
@@ -272,6 +273,10 @@ it('reuses published HTML through the public gateway and retires it on publicati
           const path = new URL(request.url).pathname;
           if (path === '/__test/stats') return Response.json({renders, purges, keys: await runtime.keys()});
           if (path === '/__test/restart') return runtime.restart();
+          if (path === '/__test/clock' && request.method === 'POST') {
+            await runtime.setClock(Date.parse(await request.text()));
+            return new Response(null, {status: 204});
+          }
           if (path === '/__test/paused') { await paused; return new Response('Paused'); }
           if (path === '/__test/resume') { resume(); return new Response('Resumed'); }
           const context = new Proxy(ctx, {get(target, name) {
@@ -637,6 +642,36 @@ it('reuses published HTML through the public gateway and retires it on publicati
     });
     expect(projectedPreview.status).toBe(200);
     expect(await projectedPreview.text()).toContain('lotus-vinyl');
+
+    const setClock = async (instant: string) => {
+      const response = await worker.dispatchFetch('http://site.invalid/__test/clock', {
+        method: 'POST',
+        body: instant,
+      });
+      expect(response.status).toBe(204);
+    };
+    await setClock('2026-12-05T21:59:59Z');
+    const beforeMidnight = await read('/');
+    expect(beforeMidnight.status).toBe(200);
+    const beforeMidnightTag = beforeMidnight.headers.get('ETag')!;
+    const conditional = { headers: { 'If-None-Match': beforeMidnightTag } };
+    const beforeMidnightStats = await stats();
+    const prefix = `${release}/${replacement.snapshotSha256}/${identity}/`;
+    expect(beforeMidnightStats.keys).toEqual([{ key: `${prefix}2026-12-05/http://site.invalid/` }]);
+    expect((await read('/', conditional)).status).toBe(304);
+    expect((await stats()).renders['/']).toBe(beforeMidnightStats.renders['/']);
+
+    await setClock('2026-12-05T22:00:00Z');
+    const afterMidnight = await read('/', conditional);
+    expect(afterMidnight.status).toBe(200);
+    expect(afterMidnight.headers.get('ETag')).not.toBe(beforeMidnightTag);
+    expect(await home(afterMidnight)).toEqual({
+      clips: [{ title: 'Embrace The Void', youtube_video_id: 'MOA5YZDOR6A' }],
+      preorders: projection.items,
+    });
+    const afterMidnightStats = await stats();
+    expect(afterMidnightStats.renders['/']).toBe(beforeMidnightStats.renders['/'] + 1);
+    expect(afterMidnightStats.keys).toEqual([{ key: `${prefix}2026-12-06/http://site.invalid/` }]);
   } finally {
     await worker.dispose();
   }
