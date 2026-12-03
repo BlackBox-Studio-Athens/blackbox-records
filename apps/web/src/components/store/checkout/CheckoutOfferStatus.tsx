@@ -131,7 +131,9 @@ export default function CheckoutOfferStatus({
     quoteTotalDisplay: delivery.totalDisplay,
   });
   const canShowPayment = view.canStartCheckout && shippingGateView.canContinueToPayment && hasCheckoutLine;
-  const canEnterPromotion = view.promotionCodesEnabled === true && delivery.quote?.merchandiseGrossMinor != null;
+  const merchandiseGrossMinor = delivery.quote?.merchandiseGrossMinor;
+  const canEnterPromotion =
+    view.promotionCodesEnabled === true && merchandiseGrossMinor !== null && merchandiseGrossMinor !== undefined;
   const canShowPromotion = canEnterPromotion || (view.promotionCodesEnabled === true && delivery.loading);
   const promotionCode = canEnterPromotion ? promotionInput.trim().toUpperCase() : '';
   const badgeLabel = isCartLoading
