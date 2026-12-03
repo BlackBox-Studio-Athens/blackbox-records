@@ -337,7 +337,7 @@ describe('CheckoutOfferStatus helpers', () => {
     });
   });
 
-  it('includes checkout newsletter opt-in only when selected', async () => {
+  it('includes checkout newsletter opt-in and a normalized promo code when provided', async () => {
     const startCheckout = vi.fn(async () => ({
       checkoutUrl: 'https://checkout.stripe.test/session/cs_test_123',
     }));
@@ -354,12 +354,14 @@ describe('CheckoutOfferStatus helpers', () => {
     await startHostedCheckout({
       api,
       newsletterOptIn: true,
+      promotionCode: ' bbr-t7x ',
       storeItemSlug: 'disintegration-black-vinyl-lp',
       variantId: 'variant_disintegration-black-vinyl-lp_standard',
     });
 
     expect(api.startCheckout).toHaveBeenCalledExactlyOnceWith({
       newsletterOptIn: true,
+      promotionCode: 'BBR-T7X',
       storeItemSlug: 'disintegration-black-vinyl-lp',
       variantId: 'variant_disintegration-black-vinyl-lp_standard',
     });
@@ -580,7 +582,7 @@ describe('CheckoutOfferStatus helpers', () => {
     });
     const noticePosition = markup.indexOf('data-checkout-international-notice');
     expect(noticePosition).toBeGreaterThan(markup.indexOf('data-delivery-summary'));
-    expect(noticePosition).toBeLessThan(markup.indexOf('class="checkout-review__actions"'));
+    expect(noticePosition).toBeLessThan(markup.search(/class="checkout-review__actions[ "]/));
 
     cartState.lines = [{ ...ordinaryLine, title: 'Updated title' }];
     renderToStaticMarkup(React.createElement(CheckoutOfferStatus, { initialAvailability }));

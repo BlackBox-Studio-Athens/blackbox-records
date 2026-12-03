@@ -217,12 +217,26 @@ export type AppBindings = {
   RESEND_REPLY_TO_EMAIL?: string;
   RESEND_UAT_RECIPIENT_OVERRIDE_EMAIL?: string;
   STRIPE_API_BASE_URL?: string;
+  SHOWCASE_PROMOTION_CODES?: string;
+  SHOWCASE_PROMOTION_EXPIRES_AT?: string;
+  SHOWCASE_PROMOTION_RATE_LIMITER?: RateLimit;
   STRIPE_PAYMENT_METHOD_CONFIGURATION_ID: string;
   STRIPE_SECRET_KEY: string;
   STRIPE_WEBHOOK_SECRET?: string;
 };
 
-export type CommerceRuntimeConfig = Omit<AppBindings, 'COMMERCE_DB' | 'CMS_RUNTIME' | 'FLAGS'>;
+export type CommerceRuntimeConfig = Omit<
+  AppBindings,
+  'COMMERCE_DB' | 'CMS_RUNTIME' | 'FLAGS' | 'SHOWCASE_PROMOTION_RATE_LIMITER'
+>;
+
+export function isShowcasePromotionActive(bindings: AppBindings): boolean {
+  return (
+    !!bindings.SHOWCASE_PROMOTION_RATE_LIMITER &&
+    !!bindings.SHOWCASE_PROMOTION_CODES?.trim() &&
+    Date.parse(bindings.SHOWCASE_PROMOTION_EXPIRES_AT ?? '') > Date.now()
+  );
+}
 
 export function commerceRuntimeConfigFromBindings(bindings: CommerceRuntimeConfig): CommerceRuntimeConfig {
   // Include absent values so removing a Worker option clears the object's older value.
@@ -256,6 +270,8 @@ export function commerceRuntimeConfigFromBindings(bindings: CommerceRuntimeConfi
     RESEND_REPLY_TO_EMAIL: bindings.RESEND_REPLY_TO_EMAIL,
     RESEND_UAT_RECIPIENT_OVERRIDE_EMAIL: bindings.RESEND_UAT_RECIPIENT_OVERRIDE_EMAIL,
     STRIPE_API_BASE_URL: bindings.STRIPE_API_BASE_URL,
+    SHOWCASE_PROMOTION_CODES: bindings.SHOWCASE_PROMOTION_CODES,
+    SHOWCASE_PROMOTION_EXPIRES_AT: bindings.SHOWCASE_PROMOTION_EXPIRES_AT,
     STRIPE_PAYMENT_METHOD_CONFIGURATION_ID: bindings.STRIPE_PAYMENT_METHOD_CONFIGURATION_ID,
     STRIPE_SECRET_KEY: bindings.STRIPE_SECRET_KEY,
     STRIPE_WEBHOOK_SECRET: bindings.STRIPE_WEBHOOK_SECRET,

@@ -13,6 +13,62 @@ import { D1CheckoutStockHoldRepository } from './d1-checkout-stock-hold-reposito
 import { createPrismaClient, PrismaOrderStateRepository } from './prisma';
 
 describe('D1CheckoutStockHoldRepository', () => {
+  it('reserves one showcase order at a time and makes the code available after nonpayment', async () => {
+    const repository = new D1CheckoutStockHoldRepository(env.COMMERCE_DB);
+    const variantId = parseVariantId(`variant_showcase_${crypto.randomUUID()}`);
+    await seedStock(variantId, 5);
+    const createdAt = new Date('2026-12-03T13:00:00Z');
+    const createHold = () =>
+      repository.createPendingHold({
+        orderId: crypto.randomUUID(),
+        createdAt,
+        checkoutExpiresAt: new Date('2026-12-03T13:31:00Z'),
+        showcaseCode: 'BBR-T7X',
+        lines: [
+          {
+            displayName: 'Showcase record',
+            lineAmountMinor: 1236,
+            optionLabel: null,
+            quantity: createCartQuantity(1),
+            storeItemSlug: parseStoreItemSlug('showcase-record'),
+            stripePriceId: parseStripePriceId('price_showcase'),
+            unitAmountMinor: 1236,
+            variantId,
+          },
+        ],
+      });
+    const competing = await Promise.all([createHold(), createHold()]);
+    const held = competing.find((result) => result.kind === 'created');
+    expect(competing.map((result) => result.kind).sort()).toEqual(['created', 'promotion_unavailable']);
+    if (!held) throw new Error('Expected a reserved showcase order.');
+    expect(held.hold.showcasePromotion).toBe(true);
+    expect(await repository.hasShowcaseReservation(held.hold.id)).toBe(true);
+    expect(await repository.releaseSessionlessHold(held.hold, createdAt)).toMatchObject({ status: 'not_paid' });
+
+    const retry = await createHold();
+    if (retry.kind !== 'created') throw new Error('Expected a new hold after nonpayment.');
+    const checkoutSessionId = parseCheckoutSessionId('cs_showcase_expired');
+    await repository.bindCheckoutSession(retry.hold, checkoutSessionId, createdAt);
+    const differentVariant = parseVariantId('variant_different_showcase_cart');
+    await expect(
+      repository.listOldestExpiredSessionBoundHolds([differentVariant], createdAt, 'BBR-T7X'),
+    ).resolves.toEqual([]);
+    const afterExpiry = new Date('2026-12-03T13:32:00Z');
+    await expect(
+      repository.listOldestExpiredSessionBoundHolds([differentVariant], afterExpiry, 'BBR-T7Y'),
+    ).resolves.toEqual([]);
+    const candidates = await repository.listOldestExpiredSessionBoundHolds([differentVariant], afterExpiry, 'BBR-T7X');
+    expect(candidates).toEqual([
+      { checkoutExpiresAt: retry.hold.checkoutExpiresAt, checkoutSessionId, id: retry.hold.id },
+    ]);
+
+    await env.COMMERCE_DB.prepare('UPDATE "CheckoutOrder" SET "status" = ? WHERE "id" = ?')
+      .bind('needs_review', retry.hold.id)
+      .run();
+    expect(await createHold()).toEqual({ kind: 'promotion_unavailable' });
+    await expect(repository.releaseSessionBoundHold(candidates[0]!, afterExpiry)).resolves.toBe(false);
+  });
+
   it('preserves manual delivery and its accepted amount in D1 retries and Prisma order reads', async () => {
     const variantId = parseVariantId(`variant_manual_hold_${crypto.randomUUID()}`);
     await seedStock(variantId, 3);

@@ -18,6 +18,7 @@ export function reconcileMonetarySnapshot(
   const acceptedLines = order.lines ?? [];
   const mode = resolveTaxCollectionMode(order.monetaryPolicyReference);
   const noTax = mode === 'NO_TAX_COLLECTED';
+  const discountMinor = money?.discountMinor;
   if (
     !mode ||
     !isAcceptedDeliveryCategory(order.monetaryPolicyReference, order.acceptedParcelTier) ||
@@ -37,7 +38,8 @@ export function reconcileMonetarySnapshot(
     !collectedTaxCents(money.deliveryVatMinor, noTax) ||
     money.deliveryVatMinor >= money.deliveryGrossMinor ||
     !collectedTaxCents(money.totalVatMinor, noTax) ||
-    money.discountMinor !== 0 ||
+    money.showcasePromotionVerified === false ||
+    (discountMinor !== 0 && (!positiveCents(discountMinor) || !money.showcasePromotionVerified)) ||
     !positiveCents(session.amountTotalMinor) ||
     !lines.length ||
     lines.length !== acceptedLines.length
@@ -46,9 +48,11 @@ export function reconcileMonetarySnapshot(
 
   const seen = new Set<string>();
   let merchandiseGrossMinor = 0;
+  let merchandiseDiscountMinor = 0;
   let merchandiseVatMinor = 0;
   for (const line of lines) {
     const accepted = acceptedLines.find((candidate) => candidate.stripePriceId === line.stripePriceId);
+    const lineDiscountMinor = line.discountMinor;
     if (
       !accepted ||
       seen.has(line.stripePriceId) ||
@@ -59,23 +63,27 @@ export function reconcileMonetarySnapshot(
       line.lineVatMinor >= line.lineAmountMinor ||
       line.currencyCode !== 'EUR' ||
       line.taxInclusive !== true ||
-      line.discountMinor !== 0 ||
+      (lineDiscountMinor !== 0 && (!discountMinor || !positiveCents(lineDiscountMinor))) ||
       (!noTax &&
         (typeof line.taxRatePercent !== 'number' ||
           !Number.isFinite(line.taxRatePercent) ||
           line.taxRatePercent <= 0 ||
           line.taxRatePercent > 100)) ||
-      (accepted.unitAmountMinor !== null && line.lineAmountMinor !== accepted.unitAmountMinor * accepted.quantity) ||
+      (accepted.unitAmountMinor !== null &&
+        line.lineAmountMinor + lineDiscountMinor !== accepted.unitAmountMinor * accepted.quantity) ||
       (accepted.unitAmountMinor === null &&
         (lines.length !== 1 || line.quantity !== 1 || line.customAmountValid !== true))
     )
       return null;
     seen.add(line.stripePriceId);
     merchandiseGrossMinor += line.lineAmountMinor;
+    merchandiseDiscountMinor += lineDiscountMinor;
     merchandiseVatMinor += line.lineVatMinor;
   }
   if (
     !positiveCents(merchandiseGrossMinor) ||
+    merchandiseDiscountMinor !== discountMinor ||
+    (discountMinor > 0 && discountMinor !== Math.round(((merchandiseGrossMinor + discountMinor) * 15) / 100)) ||
     (noTax ? merchandiseVatMinor !== 0 : !positiveCents(merchandiseVatMinor)) ||
     !Number.isSafeInteger(merchandiseGrossMinor + money.deliveryGrossMinor) ||
     merchandiseGrossMinor + money.deliveryGrossMinor !== session.amountTotalMinor ||
@@ -84,6 +92,7 @@ export function reconcileMonetarySnapshot(
     return null;
   return {
     merchandiseGrossMinor,
+    ...(discountMinor > 0 ? { merchandiseDiscountMinor } : {}),
     deliveryGrossMinor: money.deliveryGrossMinor,
     deliveryVatMinor: money.deliveryVatMinor,
     totalVatMinor: money.totalVatMinor,

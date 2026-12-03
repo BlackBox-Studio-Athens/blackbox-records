@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { LoadingButtonContent, LoadingInline } from '@/components/ui/loading-feedback';
 import { createPublicCheckoutApi, type PublicCheckoutApi } from '@/components/store/checkout/public-checkout-api';
 import { readStoreCartState, type CartLine, type CartLineItemSnapshot } from '@/components/store/cart/store-cart';
@@ -23,7 +24,7 @@ import { DeliverySummary, useDeliveryQuote } from './DeliverySummary';
 import PurchaseInformation, { NEWSLETTER_CONSENT_LABEL, PrivacyLink } from '@/platform/components/PurchaseInformation';
 import { createCheckoutShippingGateView } from './checkout-shipping-step-state';
 import { createCartLineItemSnapshotFromWorkerOffer, type StoreItemCartSeed } from './StoreItemPurchaseActions';
-import { clearCheckoutAttempt, getOrCreateCheckoutAttempt } from './checkout-attempt';
+import { checkoutAttemptFingerprint, clearCheckoutAttempt, getOrCreateCheckoutAttempt } from './checkout-attempt';
 import CheckoutLockerPanel, { type CheckoutLockerChoice } from './CheckoutLockerPanel';
 import { BOXNOW_LOCKER_CHOSEN_EVENT } from './boxnow-locker';
 
@@ -90,6 +91,10 @@ export default function CheckoutOfferStatus({
   const [checkoutAttemptTerminal, setCheckoutAttemptTerminal] = useState(false);
   const [isStartingCheckout, setIsStartingCheckout] = useState(false);
   const [isNewsletterOptedIn, setIsNewsletterOptedIn] = useState(false);
+  const [promotionOpen, setPromotionOpen] = useState(false);
+  const [promotionInput, setPromotionInput] = useState('');
+  const [promotionError, setPromotionError] = useState<string | null>(null);
+  const promotionAttempt = useRef<{ fingerprint: string; id: string } | null>(null);
   const [cartLines, setCartLines] = useState<CartLine[]>();
   const [workerFallbackLineItem, setWorkerFallbackLineItem] = useState<CartLineItemSnapshot | null>(fallbackLineItem);
   const [lockerChoice, setLockerChoice] = useState<CheckoutLockerChoice>({ kind: 'none' });
@@ -126,6 +131,9 @@ export default function CheckoutOfferStatus({
     quoteTotalDisplay: delivery.totalDisplay,
   });
   const canShowPayment = view.canStartCheckout && shippingGateView.canContinueToPayment && hasCheckoutLine;
+  const canEnterPromotion = view.promotionCodesEnabled === true && delivery.quote?.merchandiseGrossMinor != null;
+  const canShowPromotion = canEnterPromotion || (view.promotionCodesEnabled === true && delivery.loading);
+  const promotionCode = canEnterPromotion ? promotionInput.trim().toUpperCase() : '';
   const badgeLabel = isCartLoading
     ? 'Loading your cart'
     : !hasCheckoutLine
@@ -217,6 +225,11 @@ export default function CheckoutOfferStatus({
 
   async function handleStartCheckout() {
     if (!delivery.quote || delivery.loading || !hasLockerChoice) return;
+    if (promotionCode && !/^BBR-[A-Z0-9]{3}$/.test(promotionCode)) {
+      setPromotionOpen(true);
+      setPromotionError('Enter BBR- followed by the three characters on your card.');
+      return;
+    }
     const checkoutApi = api ?? createPublicCheckoutApi();
 
     const currentCartLines = readStoreCartState(window.localStorage).lines;
@@ -232,24 +245,36 @@ export default function CheckoutOfferStatus({
     }
 
     setCheckoutError(null);
+    setPromotionError(null);
     setCheckoutAttemptTerminal(false);
     setIsStartingCheckout(true);
 
     const primaryVariantId = currentCartLines[0]?.variantId ?? view.variantId ?? fallbackStartLine.variantId;
     const locker = lockerChoice.kind === 'locker' ? lockerChoice.locker : ('fallback' as const);
-    const idempotencyKey = getOrCreateCheckoutAttempt({
+    const checkoutAttempt = {
       lines: currentCartLines,
       locker,
       newsletterOptIn: isNewsletterOptedIn,
       storeItemSlug: fallbackStartLine.storeItemSlug,
       variantId: primaryVariantId,
-    });
+    };
+    let idempotencyKey: string;
+    if (promotionCode) {
+      const fingerprint = JSON.stringify([checkoutAttemptFingerprint(checkoutAttempt), promotionCode]);
+      if (promotionAttempt.current?.fingerprint !== fingerprint) {
+        promotionAttempt.current = { fingerprint, id: crypto.randomUUID() };
+      }
+      idempotencyKey = promotionAttempt.current.id;
+    } else {
+      idempotencyKey = getOrCreateCheckoutAttempt(checkoutAttempt);
+    }
     const checkoutState = await startHostedCheckout({
       api: checkoutApi,
       idempotencyKey,
       lines: currentCartLines,
       locker,
       newsletterOptIn: isNewsletterOptedIn,
+      promotionCode,
       storeItemSlug: fallbackStartLine.storeItemSlug,
       variantId: primaryVariantId,
     });
@@ -259,7 +284,12 @@ export default function CheckoutOfferStatus({
       return;
     }
 
-    setCheckoutError(checkoutState.message);
+    if (checkoutState.code === 'promotion_unavailable' || checkoutState.code === 'promotion_rate_limited') {
+      setPromotionOpen(true);
+      setPromotionError(checkoutState.message);
+    } else {
+      setCheckoutError(checkoutState.message);
+    }
     setCheckoutAttemptTerminal(checkoutState.code === 'checkout_attempt_terminal');
     setIsStartingCheckout(false);
   }
@@ -270,7 +300,7 @@ export default function CheckoutOfferStatus({
   }
 
   return (
-    <div className="checkout-review__stack">
+    <div className="checkout-review__stack lg:gap-1!">
       {(isCartLoading || hasCheckoutLine) && (
         <CheckoutLockerPanel choice={lockerChoice} onChange={changeLocker} disabled={isStartingCheckout} />
       )}
@@ -279,7 +309,7 @@ export default function CheckoutOfferStatus({
         data-checkout-offer-status
         aria-busy={isCartLoading}
       >
-        <CardContent className="checkout-review__panel-content">
+        <CardContent className="checkout-review__panel-content lg:gap-2! lg:py-4!">
           <div className="checkout-review__panel-heading">
             <h2 className="checkout-review__panel-title">Review and Pay</h2>
             <Badge variant="outline" className={badgeClassName}>
@@ -288,7 +318,11 @@ export default function CheckoutOfferStatus({
           </div>
 
           {(isCartLoading || hasCheckoutLine) && (
-            <DeliverySummary {...delivery} loading={isCartLoading || delivery.loading} />
+            <DeliverySummary
+              {...delivery}
+              loading={isCartLoading || delivery.loading}
+              beforePromotion={!!promotionCode}
+            />
           )}
           <PreorderCartNotice lines={reviewLines} />
           {hasCheckoutLine && (
@@ -299,7 +333,7 @@ export default function CheckoutOfferStatus({
             />
           )}
 
-          <div className="checkout-review__actions">
+          <div className="checkout-review__actions lg:gap-2!">
             {!view.canStartCheckout && <p className="checkout-review__note">{view.detail}</p>}
             {view.tone === 'loading' && (
               <LoadingInline
@@ -310,18 +344,57 @@ export default function CheckoutOfferStatus({
 
             {canShowPayment ? (
               <>
-                <div className="checkout-review__newsletter">
-                  <label className="flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      className="mt-1 size-4 shrink-0 accent-foreground"
-                      checked={isNewsletterOptedIn}
-                      disabled={isStartingCheckout}
-                      onChange={(event) => setIsNewsletterOptedIn(event.currentTarget.checked)}
-                    />
-                    <span>{NEWSLETTER_CONSENT_LABEL}</span>
-                  </label>
-                  <PrivacyLink />
+                <div className={cn('grid gap-4', canShowPromotion && 'lg:grid-cols-[2fr_3fr] lg:items-start')}>
+                  {canShowPromotion && (
+                    <details open={promotionOpen} onToggle={(event) => setPromotionOpen(event.currentTarget.open)}>
+                      <summary className="min-h-11 cursor-pointer content-center text-xs underline underline-offset-3">
+                        Add a promo code
+                      </summary>
+                      <div className="space-y-2 pt-1 text-sm">
+                        <label className="font-medium" htmlFor="checkout-promotion">
+                          Promo code (optional)
+                        </label>
+                        <Input
+                          id="checkout-promotion"
+                          value={promotionInput}
+                          disabled={isStartingCheckout || !canEnterPromotion}
+                          autoCapitalize="characters"
+                          autoComplete="off"
+                          spellCheck={false}
+                          maxLength={16}
+                          aria-invalid={!!promotionError}
+                          aria-describedby={promotionError ? 'checkout-promotion-error' : 'checkout-promotion-hint'}
+                          onChange={(event) => {
+                            setPromotionInput(event.currentTarget.value);
+                            setPromotionError(null);
+                            clearCheckoutError();
+                          }}
+                        />
+                        {promotionError ? (
+                          <p id="checkout-promotion-error" className="text-xs text-flint-300" role="alert">
+                            {promotionError}
+                          </p>
+                        ) : (
+                          <p id="checkout-promotion-hint" className="text-xs text-muted-foreground">
+                            Your discount will appear on the payment page.
+                          </p>
+                        )}
+                      </div>
+                    </details>
+                  )}
+                  <div className="checkout-review__newsletter">
+                    <label className="flex items-start gap-3">
+                      <input
+                        type="checkbox"
+                        className="mt-1 size-4 shrink-0 accent-foreground"
+                        checked={isNewsletterOptedIn}
+                        disabled={isStartingCheckout}
+                        onChange={(event) => setIsNewsletterOptedIn(event.currentTarget.checked)}
+                      />
+                      <span>{NEWSLETTER_CONSENT_LABEL}</span>
+                    </label>
+                    <PrivacyLink />
+                  </div>
                 </div>
 
                 {showReviewSiteMarker && (
@@ -409,6 +482,7 @@ export default function CheckoutOfferStatus({
                     variant="outline"
                     onClick={() => {
                       clearCheckoutAttempt();
+                      promotionAttempt.current = null;
                       setCheckoutAttemptTerminal(false);
                       setCheckoutError(null);
                     }}

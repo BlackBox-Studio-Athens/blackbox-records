@@ -23,6 +23,7 @@ export type SessionlessPendingCheckoutOrder = Omit<
 > & {
   checkoutSessionId: null;
   lines: CheckoutOrderLineRecord[];
+  showcasePromotion?: true;
   needsReviewAt: null;
   notPaidAt: null;
   paidAt: null;
@@ -60,12 +61,14 @@ export type CreateCheckoutStockHoldInput = {
   newsletterOptIn?: boolean;
   orderId: string;
   requestIdentity?: RequestIdentity | null;
+  showcaseCode?: string;
   shippingLocker?: ShippingLockerSnapshot | null;
 };
 
 export type CreateCheckoutStockHoldResult =
   | { hold: SessionlessPendingCheckoutOrder; kind: 'created' }
   | { attempt: CheckoutRetryAttempt; kind: 'existing' }
+  | { kind: 'promotion_unavailable' }
   | { kind: 'unavailable' };
 
 export type CheckoutRetryAttempt = {
@@ -81,6 +84,7 @@ export type CheckoutRetryAttempt = {
   lines: CheckoutOrderLineRecord[];
   monetaryPolicyReference: string | null;
   newsletterOptIn: boolean | null;
+  showcasePromotion?: true;
   status: OrderStatus;
 };
 
@@ -104,6 +108,7 @@ export interface CheckoutStockHoldRepository {
   listOldestExpiredSessionBoundHolds(
     variantIds: [VariantId, ...VariantId[]],
     expiredAt: Date,
+    showcaseCode?: string,
   ): Promise<ExpiredSessionBoundCheckoutHold[]>;
   recoverCheckoutSession(
     orderId: string,

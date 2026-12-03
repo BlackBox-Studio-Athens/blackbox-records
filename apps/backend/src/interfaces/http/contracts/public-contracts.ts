@@ -160,6 +160,7 @@ const storeCapabilitiesSchema = z
       enabled: z.boolean(),
       unavailableReason: z.union([z.string(), z.null()]),
     }),
+    promotionCodesEnabled: z.literal(true).optional(),
   })
   .openapi('StoreCapabilities');
 
@@ -207,6 +208,11 @@ const startCheckoutBodySchema = z
   .object({
     lines: z.array(startCheckoutLineSchema).min(1).optional(),
     newsletterOptIn: z.boolean().optional(),
+    promotionCode: z
+      .string()
+      .trim()
+      .regex(/^BBR-[A-Z0-9]{3}$/i)
+      .optional(),
     shippingLocker: z
       .object({
         lockerId: z.string().trim().min(1).max(LOCKER_LIMITS.lockerId),
@@ -574,6 +580,10 @@ export const postCheckoutSessionRoute = createRoute({
     409: {
       content: problemContent,
       description: 'Checkout unavailable or not configured.',
+    },
+    429: {
+      content: problemContent,
+      description: 'Too many promotion code attempts.',
     },
     503: {
       content: problemContent,

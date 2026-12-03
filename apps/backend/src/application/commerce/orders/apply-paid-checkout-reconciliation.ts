@@ -107,7 +107,11 @@ export async function applyPaidCheckoutReconciliation(
     ? reconcileMonetarySnapshot(currentOrder, reconciliation.source, finalizedLineItems)
     : null;
   if (currentOrder.monetaryPolicyReference && !monetarySnapshot) return recordReview('line_mismatch');
-  const reconciledOrderLines = reconcileFinalizedLineItems(persistedOrderLines, finalizedLineItems);
+  const reconciledOrderLines = reconcileFinalizedLineItems(
+    persistedOrderLines,
+    finalizedLineItems,
+    !!monetarySnapshot?.merchandiseDiscountMinor,
+  );
 
   if (!reconciledOrderLines) {
     return recordReview('line_mismatch');
@@ -229,6 +233,7 @@ function readCheckoutOrderLines(order: CheckoutOrderRecord): CheckoutOrderLineRe
 function reconcileFinalizedLineItems(
   orderLines: CheckoutOrderLineRecord[],
   finalizedLineItems: FinalizedPaidCheckoutLineItem[],
+  discounted: boolean,
 ): CheckoutOrderLineRecord[] | null {
   if (finalizedLineItems.length === 0) {
     return orderLines.every((line) => line.displayName && line.lineAmountMinor && line.unitAmountMinor)
@@ -250,8 +255,9 @@ function reconcileFinalizedLineItems(
     }
 
     const current = finalizedByStripePriceId.get(providerFinalizedLineItem.stripePriceId);
+    const discount = discounted ? (providerFinalizedLineItem.discountMinor ?? 0) : 0;
     finalizedByStripePriceId.set(providerFinalizedLineItem.stripePriceId, {
-      lineAmountMinor: (current?.lineAmountMinor ?? 0) + providerFinalizedLineItem.lineAmountMinor,
+      lineAmountMinor: (current?.lineAmountMinor ?? 0) + providerFinalizedLineItem.lineAmountMinor + discount,
       quantity: (current?.quantity ?? 0) + providerFinalizedLineItem.quantity,
     });
   }

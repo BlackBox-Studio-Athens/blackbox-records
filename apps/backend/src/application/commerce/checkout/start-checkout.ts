@@ -30,6 +30,7 @@ import {
   CustomPriceCartError,
   CheckoutUnavailableError,
   NativeCheckoutDisabledError,
+  ShowcaseCodeUnavailableError,
   StoreItemNotFoundError,
   VariantMismatchError,
 } from './errors';
@@ -53,6 +54,7 @@ export type StartCheckoutCommand = {
   newsletterOptIn?: boolean;
   shippingLocker?: { lockerId: string; name: string; addressLine?: string; postalCode?: string; countryCode: 'GR' };
   lockerFallback?: true;
+  showcaseCode?: string;
   successUrl: string;
   storeItemSlug?: StoreItemSlug;
   variantId?: VariantId;
@@ -185,6 +187,7 @@ export async function startCheckout(
     newsletterOptIn: command.newsletterOptIn === true,
     shippingLocker,
     lockerFallback: command.lockerFallback === true,
+    showcaseCode: command.showcaseCode,
     successUrl: command.successUrl,
   });
   const requestIdentity = await createRequestIdentity({
@@ -273,6 +276,9 @@ export async function startCheckout(
   ) {
     throw new CustomPriceCartError();
   }
+  if (command.showcaseCode && validatedLines.some((line) => line.unitAmountMinor === null)) {
+    throw new ShowcaseCodeUnavailableError();
+  }
 
   const createdAt = options.now ?? new Date();
   const delivery = quoteDelivery(validatedLines, options.packingPolicy ?? createPackingPolicy());
@@ -307,6 +313,7 @@ export async function startCheckout(
     orderId: crypto.randomUUID(),
     shippingLocker,
     requestIdentity,
+    showcaseCode: command.showcaseCode,
   };
   let holdResult = await checkoutHolds.createPendingHold(holdInput);
 
@@ -323,11 +330,12 @@ export async function startCheckout(
     );
   }
 
-  if (holdResult.kind === 'unavailable') {
+  if (holdResult.kind === 'unavailable' || holdResult.kind === 'promotion_unavailable') {
     const [firstVariantId, ...remainingVariantIds] = validatedLines.map((line) => line.variantId);
     const expiredHolds = await checkoutHolds.listOldestExpiredSessionBoundHolds(
       [firstVariantId!, ...remainingVariantIds],
       createdAt,
+      holdResult.kind === 'promotion_unavailable' ? command.showcaseCode : undefined,
     );
     let releasedAnyHold = false;
 
@@ -346,6 +354,7 @@ export async function startCheckout(
     if (releasedAnyHold) holdResult = await checkoutHolds.createPendingHold(holdInput);
   }
 
+  if (holdResult.kind === 'promotion_unavailable') throw new ShowcaseCodeUnavailableError();
   if (holdResult.kind !== 'created') throw new CheckoutUnavailableError();
 
   return createCheckoutForHold(checkoutGateway, checkoutHolds, holdResult.hold, true, createdAt);
@@ -536,6 +545,7 @@ function createHostedCheckoutRequest(
     },
     newsletterOptIn: hold.newsletterOptIn === true,
     orderId: hold.id,
+    ...(hold.showcasePromotion ? { showcasePromotion: true } : {}),
     successUrl: hold.checkoutSuccessUrl,
   };
 }

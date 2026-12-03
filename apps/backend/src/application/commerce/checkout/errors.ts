@@ -18,6 +18,13 @@ export class CheckoutUnavailableError extends Error {
   }
 }
 
+export class ShowcaseCodeUnavailableError extends CheckoutUnavailableError {
+  public constructor() {
+    super();
+    this.message = 'This promo code is unavailable. Check the code or continue without it.';
+  }
+}
+
 export class CheckoutConfigurationError extends Error {
   public constructor(message = 'Checkout is not configured for this item.') {
     super(message);

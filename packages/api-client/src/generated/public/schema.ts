@@ -545,6 +545,7 @@ export type components = {
             /** @enum {boolean} */
             lockerFallback?: true;
             newsletterOptIn?: boolean;
+            promotionCode?: string;
             shippingLocker?: {
                 addressLine?: string;
                 /** @enum {string} */
@@ -581,6 +582,8 @@ export type components = {
                 taxCollectionMode?: "STRIPE_AUTOMATIC_TAX" | "NO_TAX_COLLECTED";
                 vatDisclosure: string;
             };
+            /** @enum {boolean} */
+            promotionCodesEnabled?: true;
         };
         WithdrawalDeclaration: {
             /** @enum {boolean} */
@@ -739,6 +742,15 @@ export interface operations {
             };
             /** @description Checkout unavailable or not configured. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Too many promotion code attempts. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

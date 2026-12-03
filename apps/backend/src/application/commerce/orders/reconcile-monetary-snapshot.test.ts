@@ -50,6 +50,30 @@ function fixture(reference = 'synthetic-uat-no-tax-collected-2026-10-09-v1') {
 }
 
 describe('explicit no-collection monetary reconciliation', () => {
+  it('accepts a verified 15% merchandise discount without discounting delivery', () => {
+    const { order, source, lines } = fixture();
+    order.lines![0]!.unitAmountMinor = 1003;
+    lines[0]!.lineAmountMinor = 1705;
+    lines[0]!.discountMinor = 301;
+    source.amountTotalMinor = 1955;
+    source.monetary!.discountMinor = 301;
+    expect(reconcileMonetarySnapshot(order, source, lines)).toBeNull();
+
+    source.monetary!.showcasePromotionVerified = true;
+    expect(reconcileMonetarySnapshot(order, source, lines)).toEqual({
+      merchandiseGrossMinor: 1705,
+      merchandiseDiscountMinor: 301,
+      deliveryGrossMinor: 250,
+      deliveryVatMinor: 0,
+      totalVatMinor: 0,
+    });
+
+    lines[0]!.lineAmountMinor = 1706;
+    lines[0]!.discountMinor = source.monetary!.discountMinor = 300;
+    source.amountTotalMinor = 1956;
+    expect(reconcileMonetarySnapshot(order, source, lines)).toBeNull();
+  });
+
   it.each([300, 600, 1000])('reconciles accepted manual delivery of %i cents in every environment', (amount) => {
     for (const reference of Object.values(quantityBandPolicyReferences)) {
       const { order, source, lines } = fixture(reference);

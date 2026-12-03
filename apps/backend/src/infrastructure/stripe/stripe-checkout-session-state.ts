@@ -6,9 +6,12 @@ import type {
   StripeCheckoutSessionState,
   StripeCheckoutSessionStatus,
 } from '../../application/commerce/checkout/spi';
+import { SHOWCASE_PROMOTION_COUPON_ID } from '../../application/commerce/checkout/spi';
 import { parseCheckoutSessionId, parsePaymentIntentId, type PaymentIntentId } from '../../domain/commerce';
 
 export function toStripeCheckoutSessionState(session: Stripe.Checkout.Session): StripeCheckoutSessionState {
+  const discount = session.discounts?.length === 1 ? session.discounts[0] : null;
+  const couponId = typeof discount?.coupon === 'string' ? discount.coupon : discount?.coupon?.id;
   return {
     amountTotalMinor: readAmountTotalMinor(session.amount_total),
     monetary: {
@@ -19,6 +22,7 @@ export function toStripeCheckoutSessionState(session: Stripe.Checkout.Session): 
       deliveryVatMinor: session.shipping_cost?.amount_tax ?? null,
       totalVatMinor: session.total_details?.amount_tax ?? null,
       discountMinor: session.total_details?.amount_discount ?? null,
+      ...(couponId === SHOWCASE_PROMOTION_COUPON_ID ? { showcasePromotionVerified: true } : {}),
       parcelTier: session.metadata?.parcelTier ?? null,
       policyReference: session.metadata?.monetaryPolicyReference ?? null,
     },

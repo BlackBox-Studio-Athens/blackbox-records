@@ -22,7 +22,11 @@ import {
   taxCollectionDisclosure,
   type StartCheckoutCommand,
 } from '../../../application/commerce/checkout';
-import { productEnvironmentProfileFromBindings, type AppBindings } from '../../../platform/env';
+import {
+  isShowcasePromotionActive,
+  productEnvironmentProfileFromBindings,
+  type AppBindings,
+} from '../../../platform/env';
 import {
   createPrismaClient,
   PrismaItemAvailabilityRepository,
@@ -52,6 +56,7 @@ export async function readPublicStoreCapabilities(bindings: AppBindings, logger?
   )!;
   return {
     ...(await readStoreCapabilities(createFeatureFlagReader(bindings, logger))),
+    ...(isShowcasePromotionActive(bindings) ? { promotionCodesEnabled: true as const } : {}),
     pricing: {
       vatDisclosure: taxCollectionDisclosure(mode),
       taxCollectionMode: mode,

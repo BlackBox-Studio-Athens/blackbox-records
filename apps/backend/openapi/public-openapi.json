@@ -263,6 +263,12 @@
               "enabled",
               "unavailableReason"
             ]
+          },
+          "promotionCodesEnabled": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -878,6 +884,10 @@
           },
           "newsletterOptIn": {
             "type": "boolean"
+          },
+          "promotionCode": {
+            "type": "string",
+            "pattern": "^BBR-[A-Z0-9]{3}$/i"
           },
           "shippingLocker": {
             "type": "object",
@@ -1659,6 +1669,16 @@
           },
           "409": {
             "description": "Checkout unavailable or not configured.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many promotion code attempts.",
             "content": {
               "application/problem+json": {
                 "schema": {

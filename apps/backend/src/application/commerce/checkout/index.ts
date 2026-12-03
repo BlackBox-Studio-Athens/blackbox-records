@@ -7,6 +7,7 @@ export {
   CheckoutConfigurationError,
   CheckoutUnavailableError,
   NativeCheckoutDisabledError,
+  ShowcaseCodeUnavailableError,
   StoreItemNotFoundError,
   VariantMismatchError,
 } from './errors';

@@ -6,6 +6,9 @@
   "compatibility_date": "2026-08-31",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  "ratelimits": [
+    { "name": "SHOWCASE_PROMOTION_RATE_LIMITER", "namespace_id": "2026120300", "simple": { "limit": 3, "period": 60 } },
+  ],
   "durable_objects": { "bindings": [{ "name": "COMMERCE_RUNTIME", "class_name": "CommerceRuntime" }] },
   "migrations": [{ "tag": "commerce-runtime-v1", "new_sqlite_classes": ["CommerceRuntime"] }],
   "observability": {
@@ -134,6 +137,13 @@
     },
     "uat": {
       "name": "blackbox-records-backend-uat",
+      "ratelimits": [
+        {
+          "name": "SHOWCASE_PROMOTION_RATE_LIMITER",
+          "namespace_id": "2026120301",
+          "simple": { "limit": 3, "period": 60 },
+        },
+      ],
       "durable_objects": { "bindings": [{ "name": "COMMERCE_RUNTIME", "class_name": "CommerceRuntime" }] },
       "workers_dev": true,
       "observability": {
@@ -176,6 +186,13 @@
     },
     "prd": {
       "name": "blackbox-records-backend-prd",
+      "ratelimits": [
+        {
+          "name": "SHOWCASE_PROMOTION_RATE_LIMITER",
+          "namespace_id": "2026120302",
+          "simple": { "limit": 3, "period": 60 },
+        },
+      ],
       "triggers": { "crons": ["*/5 * * * *"] },
       "durable_objects": { "bindings": [{ "name": "COMMERCE_RUNTIME", "class_name": "CommerceRuntime" }] },
       "routes": [

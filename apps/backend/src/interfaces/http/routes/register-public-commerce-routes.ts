@@ -1,4 +1,4 @@
-import { areCommerceIdempotencyKeysRequired, type AppOpenApi } from '../../../platform/env';
+import { areCommerceIdempotencyKeysRequired, isShowcasePromotionActive, type AppOpenApi } from '../../../platform/env';
 import {
   getCheckoutStateRoute,
   getPublicApiDescriptionRoute,
@@ -14,6 +14,7 @@ import {
 import {
   acceptsAvailabilityAlerts,
   createStartCheckoutLineCommand,
+  ShowcaseCodeUnavailableError,
   type StoreOffer,
 } from '../../../application/commerce/checkout';
 import {
@@ -205,6 +206,23 @@ export function registerPublicCommerceRoutes(app: AppOpenApi, getPublicOpenApiDo
 
       try {
         const body = context.req.valid('json');
+        const showcaseCode = body.promotionCode?.toUpperCase();
+        if (showcaseCode) {
+          const ip =
+            context.req.header('CF-Connecting-IP') ?? (context.env.PRODUCT_ENVIRONMENT === 'LOCAL' ? 'local' : null);
+          const limiter = context.env.SHOWCASE_PROMOTION_RATE_LIMITER;
+          if (!ip || !limiter || !isShowcasePromotionActive(context.env)) throw new ShowcaseCodeUnavailableError();
+          if (!(await limiter.limit({ key: ip })).success) {
+            return jsonError(context, {
+              code: 'promotion_rate_limited',
+              message: 'Too many promo code attempts. Try again in a minute or continue without a code.',
+              status: 429,
+            });
+          }
+          if (!context.env.SHOWCASE_PROMOTION_CODES?.split(',').includes(showcaseCode)) {
+            throw new ShowcaseCodeUnavailableError();
+          }
+        }
         const idempotencyKey = context.req.valid('header')['idempotency-key'];
         if (areCommerceIdempotencyKeysRequired(context.env) && !idempotencyKey) {
           return jsonError(context, {
@@ -265,6 +283,7 @@ export function registerPublicCommerceRoutes(app: AppOpenApi, getPublicOpenApiDo
               newsletterOptIn: body.newsletterOptIn === true,
               shippingLocker: body.shippingLocker,
               lockerFallback: body.lockerFallback,
+              ...(showcaseCode ? { showcaseCode } : {}),
               successUrl: createPublicCheckoutReturnUrl(
                 context.req.raw.headers,
                 context.req.url,
@@ -286,6 +305,9 @@ export function registerPublicCommerceRoutes(app: AppOpenApi, getPublicOpenApiDo
 
         return jsonNoStore(context.json({ checkoutUrl: checkoutSession.checkoutUrl }, 200));
       } catch (error) {
+        if (error instanceof ShowcaseCodeUnavailableError) {
+          return jsonError(context, { code: 'promotion_unavailable', message: error.message, status: 409 });
+        }
         if (error instanceof services.errors.CheckoutIdempotencyConflictError) {
           return jsonError(context, {
             code: 'checkout_idempotency_conflict',

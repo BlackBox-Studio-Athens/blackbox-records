@@ -97,6 +97,47 @@ function expectNoStoreCacheControl(response: Response): void {
 }
 
 describe('public commerce routes', () => {
+  it('limits showcase code attempts before starting checkout and accepts a valid code case-insensitively', async () => {
+    const app = createHttpApp();
+    const limit = vi.fn().mockResolvedValueOnce({ success: false }).mockResolvedValue({ success: true });
+    const bindings = {
+      ...testBindings,
+      SHOWCASE_PROMOTION_CODES: 'BBR-T7X',
+      SHOWCASE_PROMOTION_EXPIRES_AT: new Date(Date.now() + 60_000).toISOString(),
+      SHOWCASE_PROMOTION_RATE_LIMITER: { limit },
+    };
+    const start = (promotionCode: string) =>
+      app.request(
+        'http://backend.test/api/checkout/sessions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '192.0.2.1',
+            Origin: 'https://blackbox.example',
+          },
+          body: JSON.stringify({
+            storeItemSlug: 'disintegration-black-vinyl-lp',
+            variantId: 'variant_disintegration-black-vinyl-lp_standard',
+            promotionCode,
+          }),
+        },
+        bindings,
+      );
+
+    expect((await start('BBR-T7X')).status).toBe(429);
+    expect((await start('BBR-T7Y')).status).toBe(409);
+    expect(mockStartCheckout).not.toHaveBeenCalled();
+    expect(limit).toHaveBeenCalledWith({ key: '192.0.2.1' });
+
+    mockStartCheckout.mockResolvedValueOnce({
+      checkoutSessionId: 'cs_test_showcase',
+      checkoutUrl: 'https://checkout.stripe.test/session',
+    });
+    expect((await start(' bbr-t7x ')).status).toBe(200);
+    expect(mockStartCheckout).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ showcaseCode: 'BBR-T7X' }));
+  });
+
   it('returns only the authoritative public quote and rejects browser money overrides', async () => {
     const app = createHttpApp();
     const lines = [

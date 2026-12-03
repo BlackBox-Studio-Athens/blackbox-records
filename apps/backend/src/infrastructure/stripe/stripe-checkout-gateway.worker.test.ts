@@ -76,8 +76,15 @@ describe('StripeCheckoutGateway', () => {
           acceptedParcelTier: quote.tier,
           monetaryPolicyReference: quantityBandPolicyReferences[target],
         },
+        ...(target === 'uat' ? { showcasePromotion: true } : {}),
       });
       const params = create.mock.lastCall![0];
+      if (target === 'uat') {
+        expect(params).toMatchObject({ discounts: [{ coupon: 'bbr-december-2026-showcase' }] });
+        expect(params).not.toHaveProperty('allow_promotion_codes');
+      } else {
+        expect(params).toMatchObject({ allow_promotion_codes: false });
+      }
       expect(params.shipping_options).toEqual([
         {
           shipping_rate_data: {

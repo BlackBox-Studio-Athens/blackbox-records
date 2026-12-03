@@ -46,6 +46,7 @@ type CheckoutRetryAttemptRow = {
   idempotencyFingerprint: string | null;
   monetaryPolicyReference: string | null;
   newsletterOptIn: number | null;
+  showcasePromotion: number;
   status: 'pending_payment' | 'paid' | 'not_paid' | 'needs_review';
 };
 
@@ -67,8 +68,21 @@ type CheckoutRetryLineRow = {
   variantId: string;
 };
 
+const activeShowcaseReservation = [
+  'SELECT 1 FROM "CheckoutShowcaseRedemption" AS promo',
+  'JOIN "CheckoutOrder" AS checkout ON checkout."id" = promo."orderId"',
+  'WHERE promo."code" = ? AND checkout."status" != \'not_paid\'',
+].join(' ');
+
 export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepository {
   public constructor(private readonly db: D1Database) {}
+
+  public async hasShowcaseReservation(orderId: string): Promise<boolean> {
+    return !!(await this.db
+      .prepare('SELECT 1 FROM "CheckoutShowcaseRedemption" WHERE "orderId" = ?')
+      .bind(orderId)
+      .first());
+  }
 
   public async createPendingHold(input: CreateCheckoutStockHoldInput): Promise<CreateCheckoutStockHoldResult> {
     const [primaryLine] = input.lines;
@@ -99,6 +113,7 @@ export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepositor
           '   "acceptedDeliveryAmountMinor", "acceptedParcelTier", "monetaryPolicyReference", "newsletterOptIn", "newsletterConsentAt", "newsletterConsentCopyVersion")',
           'SELECT ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?',
           `WHERE ${availability.sql}`,
+          `AND (? IS NULL OR NOT EXISTS (${activeShowcaseReservation}))`,
         ].join('\n'),
       )
       .bind(
@@ -127,6 +142,8 @@ export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepositor
         input.newsletterConsentAt?.toISOString() ?? null,
         input.newsletterConsentCopyVersion ?? null,
         ...availability.params,
+        input.showcaseCode ?? null,
+        input.showcaseCode ?? null,
       );
     const lineInserts = lineRecords.map((line) =>
       this.db
@@ -161,7 +178,17 @@ export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepositor
     );
     let orderResult: D1Result | undefined;
     try {
-      [orderResult] = await this.db.batch([orderInsert, ...lineInserts]);
+      const statements = [orderInsert, ...lineInserts];
+      if (input.showcaseCode) {
+        statements.push(
+          this.db
+            .prepare(
+              'INSERT INTO "CheckoutShowcaseRedemption" ("orderId", "code") SELECT "id", ? FROM "CheckoutOrder" WHERE "id" = ?',
+            )
+            .bind(input.showcaseCode, input.orderId),
+        );
+      }
+      [orderResult] = await this.db.batch(statements);
     } catch (error) {
       if (input.requestIdentity) {
         const attempt = await this.findByRequestIdentity(input.requestIdentity);
@@ -171,6 +198,13 @@ export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepositor
     }
 
     if (readChangeCount(orderResult) === 0) {
+      if (input.requestIdentity) {
+        const attempt = await this.findByRequestIdentity(input.requestIdentity);
+        if (attempt) return { attempt, kind: 'existing' };
+      }
+      if (input.showcaseCode && (await this.db.prepare(activeShowcaseReservation).bind(input.showcaseCode).first())) {
+        return { kind: 'promotion_unavailable' };
+      }
       return { kind: 'unavailable' };
     }
 
@@ -178,6 +212,7 @@ export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepositor
       hold: {
         ...EMPTY_PAID_CHECKOUT_ORDER_FIELDS,
         ...input.monetaryPolicy,
+        ...(input.showcaseCode ? { showcasePromotion: true } : {}),
         checkoutCancelUrl: input.checkoutCancelUrl ?? null,
         checkoutExpiresAt: input.checkoutExpiresAt,
         checkoutSessionId: null,
@@ -297,7 +332,8 @@ export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepositor
         [
           'SELECT "id", "status", "checkoutSessionId", "checkoutUrl", "checkoutCancelUrl", "checkoutSuccessUrl",',
           '       "checkoutExpiresAt", "idempotencyFingerprint", "acceptedDeliveryAmountMinor", "acceptedParcelTier",',
-          '       "monetaryPolicyReference", "newsletterOptIn"',
+          '       "monetaryPolicyReference", "newsletterOptIn",',
+          '       EXISTS (SELECT 1 FROM "CheckoutShowcaseRedemption" WHERE "orderId" = "CheckoutOrder"."id") AS "showcasePromotion"',
           'FROM "CheckoutOrder"',
           'WHERE "idempotencyEnvironment" = ? AND "idempotencyKeyDigest" = ?',
           'LIMIT 1',
@@ -358,6 +394,7 @@ export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepositor
       })),
       monetaryPolicyReference: row.monetaryPolicyReference,
       newsletterOptIn: row.newsletterOptIn === null ? null : row.newsletterOptIn === 1,
+      ...(row.showcasePromotion ? { showcasePromotion: true } : {}),
       status: row.status,
     };
   }
@@ -429,6 +466,7 @@ export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepositor
   public async listOldestExpiredSessionBoundHolds(
     variantIds: [VariantId, ...VariantId[]],
     expiredAt: Date,
+    showcaseCode?: string,
   ): Promise<ExpiredSessionBoundCheckoutHold[]> {
     const variantPlaceholders = variantIds.map(() => '?').join(', ');
     const result = await this.db
@@ -438,15 +476,22 @@ export class D1CheckoutStockHoldRepository implements CheckoutStockHoldRepositor
           'FROM "CheckoutOrder"',
           'WHERE "status" = ? AND "checkoutSessionId" IS NOT NULL AND "checkoutExpiresAt" <= ?',
           '  AND EXISTS (',
-          '    SELECT 1 FROM "CheckoutOrderLine"',
-          '    WHERE "CheckoutOrderLine"."orderId" = "CheckoutOrder"."id"',
-          `      AND "CheckoutOrderLine"."variantId" IN (${variantPlaceholders})`,
+          ...(showcaseCode
+            ? [
+                'SELECT 1 FROM "CheckoutShowcaseRedemption" AS promo',
+                'WHERE promo."orderId" = "CheckoutOrder"."id" AND promo."code" = ?',
+              ]
+            : [
+                '    SELECT 1 FROM "CheckoutOrderLine"',
+                '    WHERE "CheckoutOrderLine"."orderId" = "CheckoutOrder"."id"',
+                `      AND "CheckoutOrderLine"."variantId" IN (${variantPlaceholders})`,
+              ]),
           '  )',
           'ORDER BY "checkoutExpiresAt" ASC, "createdAt" ASC, "id" ASC',
           'LIMIT 5',
         ].join('\n'),
       )
-      .bind('pending_payment', expiredAt.toISOString(), ...variantIds)
+      .bind('pending_payment', expiredAt.toISOString(), ...(showcaseCode ? [showcaseCode] : variantIds))
       .all<ExpiredSessionBoundCheckoutHoldRow>();
 
     return result.results.map((row) => ({

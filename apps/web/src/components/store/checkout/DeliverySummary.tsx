@@ -92,6 +92,7 @@ export function DeliverySummary({
   retrying = false,
   presentation = 'review',
   pendingItemsDisplay = null,
+  beforePromotion = false,
 }: Pick<ReturnType<typeof useDeliveryQuote>, 'loading' | 'quote'> & {
   error?: ReturnType<typeof useDeliveryQuote>['error'];
   retry?: () => void;
@@ -99,11 +100,12 @@ export function DeliverySummary({
   presentation?: 'drawer' | 'review';
   // The cart's own fixed-price subtotal, shown for Items until the quote replaces it.
   pendingItemsDisplay?: string | null;
+  beforePromotion?: boolean;
 }) {
   const isDrawer = presentation === 'drawer';
   return (
     <div
-      className={isDrawer ? 'store-cart-drawer__delivery' : 'checkout-review__delivery'}
+      className={isDrawer ? 'store-cart-drawer__delivery' : 'checkout-review__delivery lg:gap-2!'}
       aria-live="polite"
       aria-busy={loading}
       data-delivery-summary
@@ -145,7 +147,7 @@ export function DeliverySummary({
                 : 'checkout-review__total flex justify-between gap-4 font-semibold'
             }
           >
-            <dt>Total</dt>
+            <dt>{beforePromotion ? 'Total before promo' : 'Total'}</dt>
             <dd>
               {quote?.totalAmountMinor === null ? (
                 'Shown before payment'

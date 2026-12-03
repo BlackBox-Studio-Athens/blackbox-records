@@ -12,6 +12,7 @@ export function createCheckoutRequestFingerprint(input: {
   newsletterOptIn?: boolean;
   shippingLocker?: unknown;
   lockerFallback?: boolean;
+  showcaseCode?: string;
   successUrl: string;
 }): string {
   const mergedLines = new Map<string, CheckoutFingerprintLine>();
@@ -32,6 +33,7 @@ export function createCheckoutRequestFingerprint(input: {
     newsletterOptIn: input.newsletterOptIn === true,
     ...(input.shippingLocker ? { shippingLocker: input.shippingLocker } : {}),
     ...(input.lockerFallback ? { lockerFallback: true } : {}),
+    ...(input.showcaseCode ? { showcaseCode: input.showcaseCode } : {}),
     successUrl: input.successUrl,
     version: 1,
   });

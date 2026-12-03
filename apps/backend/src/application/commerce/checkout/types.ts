@@ -17,6 +17,7 @@ export type StoreOfferCatalogStatus = 'catalog_drift' | 'ready' | 'sold_out';
 
 // Names the exact checkbox text every surface shows (web NEWSLETTER_CONSENT_LABEL); new wording needs a new version.
 export const NEWSLETTER_CONSENT_COPY_VERSION = 'blackbox-newsletter-v1';
+export const SHOWCASE_PROMOTION_COUPON_ID = 'bbr-december-2026-showcase';
 
 type StoreOfferIdentity = {
   storeItemSlug: StoreItemSlug;
@@ -57,6 +58,7 @@ export type HostedCheckoutSessionRequest = {
   lineItems?: CheckoutSessionLineItem[];
   newsletterOptIn?: boolean;
   orderId: string;
+  showcasePromotion?: true;
   successUrl: string;
   storeItemSlug?: StoreItemSlug;
   stripePriceId?: StripePriceId;
@@ -122,6 +124,7 @@ export type StripeCheckoutSessionState = {
     deliveryVatMinor: number | null;
     totalVatMinor: number | null;
     discountMinor: number | null;
+    showcasePromotionVerified?: boolean;
     parcelTier: string | null;
     policyReference: string | null;
   } | null;

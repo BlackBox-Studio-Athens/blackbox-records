@@ -9,6 +9,8 @@ for (const width of [320, 390, 768, 1440]) {
   test(`checkout item review precedes payment at ${width}px${width < 768 ? ' @phone' : ''}`, async ({
     page,
   }, testInfo) => {
+    const cartTitles = width === 1440 ? ['Anarchotribal'] : titles;
+    const promotionEnabled = width === 390 || width === 1440;
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
     await page.addInitScript((savedTitles) => {
       localStorage.setItem(
@@ -36,7 +38,7 @@ for (const width of [320, 390, 768, 1440]) {
         'blackbox-boxnow-last-locker',
         JSON.stringify({ lockerId: '7721', name: 'BOX NOW STORE - Ακαδημίας 86 (Αθήνα)', countryCode: 'GR' }),
       );
-    }, titles);
+    }, cartTitles);
     await page.route('**/api/store/capabilities', (route) =>
       route.fulfill({
         json: {
@@ -46,6 +48,7 @@ for (const width of [320, 390, 768, 1440]) {
             currencyCode: 'EUR',
           },
           nativeCheckout: { enabled: true, unavailableReason: null },
+          ...(promotionEnabled ? { promotionCodesEnabled: true } : {}),
         },
       }),
     );
@@ -67,10 +70,17 @@ for (const width of [320, 390, 768, 1440]) {
         },
       });
     });
-    let paymentRequests = 0;
+    const paymentRequests: Array<{ code: string | undefined; key: string | undefined }> = [];
+    await page.route('**/mock-stripe-checkout/', (route) =>
+      route.fulfill({ contentType: 'text/html', body: 'Test checkout' }),
+    );
     await page.route('**/api/checkout/sessions', (route) => {
-      paymentRequests += 1;
-      return route.abort();
+      paymentRequests.push({
+        code: route.request().postDataJSON().promotionCode,
+        key: route.request().headers()['idempotency-key'],
+      });
+      // Exercise the recoverable handoff twice, then complete a same-origin test redirect without Stripe.
+      return route.fulfill({ json: paymentRequests.length > 2 ? { checkoutUrl: '/mock-stripe-checkout/' } : {} });
     });
 
     await page.goto('store/checkout/');
@@ -82,12 +92,12 @@ for (const width of [320, 390, 768, 1440]) {
     const pay = payment.getByRole('button', { name: 'Continue to Payment', exact: true });
     await expect(summary).toHaveCount(1);
     await expect(payment).toHaveCount(1);
-    await expect(summary.getByRole('heading', { name: titles[0], exact: true })).toBeVisible();
-    await expect(summary.getByRole('heading', { name: titles[1], exact: true })).toBeVisible();
+    for (const title of cartTitles)
+      await expect(summary.getByRole('heading', { name: title, exact: true })).toBeVisible();
     await expect(pay).toBeDisabled();
     await page.locator('[data-checkout-locker-panel]').getByRole('button', { name: 'Use this locker' }).click();
     await expect(pay).toBeEnabled();
-    await expect(payment.locator('.checkout-review__total')).toContainText('€58.50');
+    await expect(payment.locator('.checkout-review__total')).toContainText(width === 1440 ? '€30.50' : '€58.50');
     const stripe = payment.locator('[data-checkout-stripe-badge]');
     await expect(stripe).toHaveAccessibleName('Powered by Stripe');
     await expect(stripe).toBeVisible();
@@ -113,10 +123,11 @@ for (const width of [320, 390, 768, 1440]) {
     expect(cartBox.width).toBeGreaterThanOrEqual(44);
     expect(cartBox.height).toBeGreaterThanOrEqual(44);
     if (width === 1440) {
-      // The spec keeps the total and the payment action in the first 1440x900 view. With the BOX NOW locker panel
+      // The spec keeps the total and payment action in the first 1440x900 view for a one-line cart. With the locker panel
       // above Review and pay, the Stripe badge under the button may sit just below the fold.
       await expect(payment.locator('.checkout-review__total')).toBeInViewport({ ratio: 1 });
       await expect(pay).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: testInfo.outputPath('promo-desktop-ready.png') });
     }
     expect(
       await page.locator('.checkout-review__columns').evaluate((columns) => {
@@ -145,15 +156,15 @@ for (const width of [320, 390, 768, 1440]) {
     await page.keyboard.press('Tab');
     await expect(editor).toBeFocused();
     await page.keyboard.press('Enter');
-    const decrease = summary.getByRole('button', { name: `Decrease quantity for ${titles[0]}`, exact: true });
-    const increase = summary.getByRole('button', { name: `Increase quantity for ${titles[0]}`, exact: true });
+    const decrease = summary.getByRole('button', { name: `Decrease quantity for ${cartTitles[0]}`, exact: true });
+    const increase = summary.getByRole('button', { name: `Increase quantity for ${cartTitles[0]}`, exact: true });
     await page.keyboard.press('Tab');
     await expect(decrease).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(increase).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(payment.locator('.checkout-review__total')).toContainText('€86.50');
-    expect(quotedQuantities).toContainEqual([2, 1]);
+    await expect(payment.locator('.checkout-review__total')).toContainText(width === 1440 ? '€58.50' : '€86.50');
+    expect(quotedQuantities).toContainEqual(width === 1440 ? [2] : [2, 1]);
     await expect(summary.locator('.checkout-summary__item').first()).toContainText('2 ×');
     await expect(increase).toBeFocused();
     await expectNoHorizontalOverflow(page);
@@ -180,6 +191,39 @@ for (const width of [320, 390, 768, 1440]) {
       await page.keyboard.press('Tab');
     }
     await expect(pay).toBeFocused();
-    expect(paymentRequests).toBe(0);
+    expect(paymentRequests).toHaveLength(0);
+    const promotion = payment.getByRole('textbox', { name: 'Promo code (optional)', exact: true });
+    const promotionDisclosure = payment.getByText('Add a promo code', { exact: true });
+    if (width === 390) {
+      await promotionDisclosure.focus();
+      await page.keyboard.press('Enter');
+      await promotion.fill('bbr');
+      await pay.click();
+      await expect(promotion).toHaveAttribute('aria-invalid', 'true');
+      expect(paymentRequests).toHaveLength(0);
+      await promotion.fill('bbr-t7x');
+      await expect(payment.locator('.checkout-review__total')).toContainText('Total before promo');
+      await payment.screenshot({ path: testInfo.outputPath('promo-field.png') });
+      await pay.click();
+      await expect(payment.getByRole('alert')).toContainText('Stripe checkout could not be opened.');
+      await expect(promotion).toHaveValue('bbr-t7x');
+      await pay.click();
+      await expect(payment.getByRole('alert')).toContainText('Stripe checkout could not be opened.');
+      expect(paymentRequests).toHaveLength(2);
+      expect(paymentRequests[0]).toEqual(paymentRequests[1]);
+      expect(paymentRequests[0]?.code).toBe('BBR-T7X');
+      await promotion.fill('');
+      await expect(promotion).toHaveAttribute('aria-invalid', 'false');
+      await expectNoHorizontalOverflow(page);
+      await pay.click();
+      await expect(page).toHaveURL(/\/mock-stripe-checkout\/$/);
+      expect(paymentRequests).toHaveLength(3);
+      expect(paymentRequests[2]?.code).toBeUndefined();
+      expect(paymentRequests[2]?.key).not.toBe(paymentRequests[0]?.key);
+    } else if (promotionEnabled) {
+      await expect(promotionDisclosure).toBeVisible();
+    } else {
+      await expect(promotion).toHaveCount(0);
+    }
   });
 }

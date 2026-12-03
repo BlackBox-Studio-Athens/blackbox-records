@@ -20,6 +20,7 @@ export type CheckoutOfferStatusView = {
   canStartCheckout: boolean;
   detail: string;
   isReady: boolean;
+  promotionCodesEnabled?: true;
   statusLabel: string;
   tone: 'loading' | 'ready' | 'unavailable' | 'error';
   variantId: string | null;
@@ -96,6 +97,7 @@ export function createCartCheckoutOfferView(capabilities: StoreCapabilities): Ch
     canStartCheckout: true,
     detail: 'You will finish payment on Stripe.',
     isReady: true,
+    ...(capabilities.promotionCodesEnabled ? { promotionCodesEnabled: true } : {}),
     statusLabel: 'Cart checkout',
     tone: 'ready',
     variantId: null,
@@ -161,6 +163,7 @@ export function createCheckoutOfferView(loadState: CheckoutOfferLoadState): Chec
     canStartCheckout: true,
     detail: 'You will finish payment on Stripe.',
     isReady: true,
+    ...(loadState.capabilities.promotionCodesEnabled ? { promotionCodesEnabled: true } : {}),
     statusLabel: loadState.offer.availability.label,
     tone: 'ready',
     variantId: loadState.offer.variantId,
@@ -184,6 +187,7 @@ export type HostedCheckoutStartInput = {
   /** The chosen BOX NOW locker, or `fallback` when the map was unavailable. */
   locker?: BoxNowLocker | 'fallback';
   newsletterOptIn?: boolean;
+  promotionCode?: string;
   idempotencyKey?: string;
   storeItemSlug: string;
   variantId: string;
@@ -194,6 +198,7 @@ export async function startHostedCheckout({
   lines,
   locker,
   newsletterOptIn = false,
+  promotionCode,
   idempotencyKey,
   storeItemSlug,
   variantId,
@@ -210,6 +215,7 @@ export async function startHostedCheckout({
     const checkoutRequest = {
       ...(checkoutLines.length > 0 ? { lines: checkoutLines } : {}),
       ...(newsletterOptIn ? { newsletterOptIn: true } : {}),
+      ...(promotionCode?.trim() ? { promotionCode: promotionCode.trim().toUpperCase() } : {}),
       ...(locker === 'fallback' ? { lockerFallback: true as const } : locker ? { shippingLocker: locker } : {}),
       storeItemSlug,
       variantId,

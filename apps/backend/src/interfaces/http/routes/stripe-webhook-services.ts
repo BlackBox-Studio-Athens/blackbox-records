@@ -65,7 +65,13 @@ export function createStripeWebhookServices(bindings: AppBindings, logger: AppLo
       Promise.all([
         checkoutGateway.readCheckoutSession(reconciliation.source.checkoutSessionId),
         checkoutGateway.readCheckoutSessionLineItems(reconciliation.source.checkoutSessionId),
-      ]).then(([session, lineItems]) => {
+      ]).then(async ([session, lineItems]) => {
+        if (session.monetary && session.orderId) {
+          const reserved = await checkoutHolds.hasShowcaseReservation(session.orderId);
+          if (reserved !== (session.monetary.showcasePromotionVerified === true)) {
+            session.monetary.showcasePromotionVerified = false;
+          }
+        }
         const providerReconciliation = reconcileCheckoutSession(session);
         if (
           session.checkoutSessionId !== reconciliation.source.checkoutSessionId ||

@@ -242,7 +242,9 @@ export class D1PaidCheckoutFinalizationRepository implements PaidCheckoutFinaliz
         !snapshot ||
         snapshot.deliveryGrossMinor !== currentOrder.acceptedDeliveryAmountMinor ||
         snapshot.merchandiseGrossMinor + snapshot.deliveryGrossMinor !== command.amountTotalMinor ||
-        command.lineItems.reduce((sum, line) => sum + line.lineAmountMinor, 0) !== snapshot.merchandiseGrossMinor ||
+        command.lineItems.reduce((sum, line) => sum + line.lineAmountMinor, 0) -
+          (snapshot.merchandiseDiscountMinor ?? 0) !==
+          snapshot.merchandiseGrossMinor ||
         command.lineItems.reduce((sum, line) => sum + (line.lineVatMinor ?? NaN), 0) + snapshot.deliveryVatMinor !==
           snapshot.totalVatMinor ||
         command.lineItems.length !== groupedLineItems.length ||

@@ -43,6 +43,7 @@ export function isAcceptedDeliveryCategory(
 
 export type OrderMonetarySnapshot = {
   merchandiseGrossMinor: number;
+  merchandiseDiscountMinor?: number;
   deliveryGrossMinor: number;
   deliveryVatMinor: number;
   totalVatMinor: number;

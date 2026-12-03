@@ -1,10 +1,11 @@
 import Stripe from 'stripe';
 
-import type {
-  CheckoutGateway,
-  HostedCheckoutSession,
-  HostedCheckoutSessionRequest,
-  StripeCheckoutSessionState,
+import {
+  SHOWCASE_PROMOTION_COUPON_ID,
+  type CheckoutGateway,
+  type HostedCheckoutSession,
+  type HostedCheckoutSessionRequest,
+  type StripeCheckoutSessionState,
 } from '../../application/commerce/checkout/spi';
 import {
   CheckoutConfigurationError,
@@ -66,7 +67,9 @@ export class StripeCheckoutGateway implements CheckoutGateway {
           expires_at: Math.floor(request.checkoutExpiresAt.getTime() / 1000),
           automatic_tax: { enabled: taxCollectionMode === 'STRIPE_AUTOMATIC_TAX' },
           adaptive_pricing: { enabled: false },
-          allow_promotion_codes: false,
+          ...(request.showcasePromotion
+            ? { discounts: [{ coupon: SHOWCASE_PROMOTION_COUPON_ID }] }
+            : { allow_promotion_codes: false }),
           tax_id_collection: { enabled: false },
           shipping_options: [
             {
