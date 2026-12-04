@@ -2,6 +2,7 @@ import {
   PublicCheckoutApiError,
   type PublicCheckoutApi,
   type PublicStoreOffer,
+  type StartCheckoutResponse,
   type StoreCapabilities,
 } from './public-checkout-api';
 import type { CartLine } from '../cart/store-cart';
@@ -170,10 +171,17 @@ export function createCheckoutOfferView(loadState: CheckoutOfferLoadState): Chec
   };
 }
 
+type ShowcaseCheckout = NonNullable<StartCheckoutResponse['showcase']>;
+
 export type HostedCheckoutStartState =
   | {
       checkoutUrl: string;
       kind: 'redirect';
+    }
+  | {
+      checkoutUrl: string;
+      kind: 'showcase';
+      showcase: ShowcaseCheckout;
     }
   | {
       code?: string;
@@ -220,7 +228,7 @@ export async function startHostedCheckout({
       storeItemSlug,
       variantId,
     };
-    const { checkoutUrl } = idempotencyKey
+    const { checkoutUrl, showcase } = idempotencyKey
       ? await api.startCheckout(checkoutRequest, idempotencyKey)
       : await api.startCheckout(checkoutRequest);
 
@@ -231,6 +239,9 @@ export async function startHostedCheckout({
       };
     }
 
+    if (checkoutRequest.promotionCode && isShowcaseCheckout(showcase)) {
+      return { checkoutUrl, kind: 'showcase', showcase };
+    }
     return {
       checkoutUrl,
       kind: 'redirect',
@@ -243,6 +254,21 @@ export async function startHostedCheckout({
       message: readCheckoutErrorMessage(error),
     };
   }
+}
+
+function isShowcaseCheckout(value: ShowcaseCheckout | undefined): value is ShowcaseCheckout {
+  return (
+    !!value &&
+    (value.volume === 'vol-i' || value.volume === 'vol-ii') &&
+    value.currencyCode === 'EUR' &&
+    Number.isSafeInteger(value.amountDiscountMinor) &&
+    value.amountDiscountMinor > 0 &&
+    Number.isSafeInteger(value.amountTotalMinor) &&
+    value.amountTotalMinor > 0 &&
+    typeof value.expiresAt === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.expiresAt) &&
+    Number.isFinite(Date.parse(value.expiresAt))
+  );
 }
 
 function readCheckoutErrorCode(error: PublicCheckoutApiError): string | undefined {

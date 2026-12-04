@@ -33,6 +33,7 @@ import {
   jsonNoStore,
 } from '../../../platform/interfaces/http/responses';
 import { createPublicCheckoutCancelUrl, createPublicCheckoutReturnUrl } from './public-checkout-return-url';
+import { readShowcaseVolumes } from './public-checkout-showcase';
 import { createPublicCommerceServices, readPublicStoreCapabilities } from './public-commerce-services';
 
 const publicDiscoveryLinks = [
@@ -66,6 +67,12 @@ export function registerPublicCommerceRoutes(app: AppOpenApi, getPublicOpenApiDo
     const logger = requestLogger(context);
     const capabilities = await readPublicStoreCapabilities(context.env, logger);
     const nativeCheckoutEnabled = capabilities.nativeCheckout.enabled;
+    const showcaseRevealEnabled =
+      capabilities.promotionCodesEnabled &&
+      !!readShowcaseVolumes(
+        context.env.SHOWCASE_PROMOTION_SHOWS,
+        context.env.SHOWCASE_PROMOTION_CODES?.split(',') ?? [],
+      );
 
     logger.info({
       event: 'checkout_capability_evaluated',
@@ -73,7 +80,12 @@ export function registerPublicCommerceRoutes(app: AppOpenApi, getPublicOpenApiDo
       safeReason: nativeCheckoutEnabled ? undefined : 'native_checkout_disabled',
     });
 
-    return jsonNoStore(context.json(capabilities, 200));
+    return jsonNoStore(
+      context.json(
+        { ...capabilities, ...(showcaseRevealEnabled ? { showcaseRevealEnabled: true as const } : {}) },
+        200,
+      ),
+    );
   });
 
   app.openapi(getStoreListingPricesRoute, async (context) => {
@@ -207,6 +219,7 @@ export function registerPublicCommerceRoutes(app: AppOpenApi, getPublicOpenApiDo
       try {
         const body = context.req.valid('json');
         const showcaseCode = body.promotionCode?.toUpperCase();
+        let volume: 'vol-i' | 'vol-ii' | undefined;
         if (showcaseCode) {
           const ip =
             context.req.header('CF-Connecting-IP') ?? (context.env.PRODUCT_ENVIRONMENT === 'LOCAL' ? 'local' : null);
@@ -219,9 +232,12 @@ export function registerPublicCommerceRoutes(app: AppOpenApi, getPublicOpenApiDo
               status: 429,
             });
           }
-          if (!context.env.SHOWCASE_PROMOTION_CODES?.split(',').includes(showcaseCode)) {
+          const allowedCodes = context.env.SHOWCASE_PROMOTION_CODES?.split(',') ?? [];
+          if (!allowedCodes.includes(showcaseCode)) {
             throw new ShowcaseCodeUnavailableError();
           }
+          const volumes = readShowcaseVolumes(context.env.SHOWCASE_PROMOTION_SHOWS, allowedCodes);
+          if (volumes) volume = volumes['vol-i'].includes(showcaseCode) ? 'vol-i' : 'vol-ii';
         }
         const idempotencyKey = context.req.valid('header')['idempotency-key'];
         if (areCommerceIdempotencyKeysRequired(context.env) && !idempotencyKey) {
@@ -303,7 +319,20 @@ export function registerPublicCommerceRoutes(app: AppOpenApi, getPublicOpenApiDo
           variantId: primaryCheckoutLine.variantId,
         });
 
-        return jsonNoStore(context.json({ checkoutUrl: checkoutSession.checkoutUrl }, 200));
+        const summary = checkoutSession.showcaseSummary;
+        const showcase =
+          volume && summary
+            ? {
+                volume,
+                amountDiscountMinor: summary.amountDiscountMinor,
+                amountTotalMinor: summary.amountTotalMinor,
+                currencyCode: summary.currencyCode,
+                expiresAt: summary.expiresAt,
+              }
+            : undefined;
+        return jsonNoStore(
+          context.json({ checkoutUrl: checkoutSession.checkoutUrl, ...(showcase ? { showcase } : {}) }, 200),
+        );
       } catch (error) {
         if (error instanceof ShowcaseCodeUnavailableError) {
           return jsonError(context, { code: 'promotion_unavailable', message: error.message, status: 409 });

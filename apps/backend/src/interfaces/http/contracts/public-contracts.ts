@@ -161,6 +161,7 @@ const storeCapabilitiesSchema = z
       unavailableReason: z.union([z.string(), z.null()]),
     }),
     promotionCodesEnabled: z.literal(true).optional(),
+    showcaseRevealEnabled: z.literal(true).optional(),
   })
   .openapi('StoreCapabilities');
 
@@ -288,6 +289,15 @@ export const postDeliveryQuoteRoute = createRoute({
 const startCheckoutResponseSchema = z
   .object({
     checkoutUrl: z.url(),
+    showcase: z
+      .object({
+        volume: z.enum(['vol-i', 'vol-ii']),
+        amountDiscountMinor: z.int().positive(),
+        amountTotalMinor: z.int().positive(),
+        currencyCode: z.literal('EUR'),
+        expiresAt: z.iso.datetime(),
+      })
+      .optional(),
   })
   .openapi('StartCheckoutResponse');
 

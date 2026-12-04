@@ -138,6 +138,63 @@ describe('public commerce routes', () => {
     expect(mockStartCheckout).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ showcaseCode: 'BBR-T7X' }));
   });
 
+  it.each([
+    ['first volume', '{"vol-i":["BBR-T7X"],"vol-ii":["BBR-T7Y"]}', 'BBR-T7X', 'vol-i'],
+    ['second volume', '{"vol-i":["BBR-T7X"],"vol-ii":["BBR-T7Y"]}', ' bbr-t7y ', 'vol-ii'],
+    ['missing volume map', undefined, 'BBR-T7X', undefined],
+    ['invalid JSON', '{', 'BBR-T7X', undefined],
+    ['missing allowlist member', '{"vol-i":["BBR-T7X"],"vol-ii":[]}', 'BBR-T7X', undefined],
+    ['unknown member', '{"vol-i":["BBR-T7X"],"vol-ii":["BBR-T7Z"]}', 'BBR-T7X', undefined],
+    ['overlap', '{"vol-i":["BBR-T7X"],"vol-ii":["BBR-T7X","BBR-T7Y"]}', 'BBR-T7X', undefined],
+    ['duplicate', '{"vol-i":["BBR-T7X","BBR-T7X"],"vol-ii":["BBR-T7Y"]}', 'BBR-T7X', undefined],
+    ['non-normalized member', '{"vol-i":["BBR-T7X"],"vol-ii":["bbr-t7y"]}', 'BBR-T7X', undefined],
+    ['unknown group', '{"vol-i":["BBR-T7X"],"vol-ii":["BBR-T7Y"],"other":[]}', 'BBR-T7X', undefined],
+    ['missing provider summary', '{"vol-i":["BBR-T7X"],"vol-ii":["BBR-T7Y"]}', 'BBR-T7X', undefined],
+    ['no submitted code', '{"vol-i":["BBR-T7X"],"vol-ii":["BBR-T7Y"]}', undefined, undefined],
+  ])(
+    'preserves checkout and returns only a verified public showcase for %s',
+    async (scenario, mapping, code, volume) => {
+      const checkoutUrl = 'https://checkout.stripe.test/session';
+      const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
+      const amounts = { amountDiscountMinor: 420, amountTotalMinor: 2680, currencyCode: 'EUR', expiresAt };
+      mockStartCheckout.mockResolvedValueOnce({
+        checkoutSessionId: 'cs_test_showcase',
+        checkoutUrl,
+        ...(scenario === 'missing provider summary'
+          ? {}
+          : { showcaseSummary: { ...amounts, deliveryAmountMinor: 300 } }),
+      });
+
+      const response = await createHttpApp().request(
+        'http://backend.test/api/checkout/sessions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '192.0.2.1',
+            Origin: 'https://blackbox.example',
+          },
+          body: JSON.stringify({
+            storeItemSlug: 'disintegration-black-vinyl-lp',
+            variantId: 'variant_disintegration-black-vinyl-lp_standard',
+            promotionCode: code,
+          }),
+        },
+        {
+          ...testBindings,
+          SHOWCASE_PROMOTION_CODES: 'BBR-T7X,BBR-T7Y',
+          SHOWCASE_PROMOTION_EXPIRES_AT: expiresAt,
+          SHOWCASE_PROMOTION_RATE_LIMITER: { limit: vi.fn().mockResolvedValue({ success: true }) },
+          SHOWCASE_PROMOTION_SHOWS: mapping,
+        },
+      );
+
+      expect(response.status).toBe(200);
+      expectNoStoreCacheControl(response);
+      expect(await response.json()).toEqual({ checkoutUrl, ...(volume ? { showcase: { volume, ...amounts } } : {}) });
+    },
+  );
+
   it('returns only the authoritative public quote and rejects browser money overrides', async () => {
     const app = createHttpApp();
     const lines = [
@@ -260,6 +317,38 @@ describe('public commerce routes', () => {
       },
     });
   });
+
+  it.each([
+    [true, '{"vol-i":["BBR-T7X"],"vol-ii":["BBR-T7Y"]}', true],
+    [true, '{"vol-i":["BBR-T7X","BBR-T7Y"],"vol-ii":[]}', false],
+    [false, '{"vol-i":["BBR-T7X"],"vol-ii":["BBR-T7Y"]}', false],
+  ] as const)(
+    'reports the reveal only if promotion is active and both groups are valid (%s, %s)',
+    async (promotionActive, mapping, revealEnabled) => {
+      const capabilities = {
+        nativeCheckout: { enabled: true },
+        ...(promotionActive ? { promotionCodesEnabled: true } : {}),
+      };
+      mockReadStoreCapabilities.mockResolvedValueOnce(capabilities);
+      const response = await createHttpApp().request(
+        'http://backend.test/api/store/capabilities',
+        {},
+        {
+          ...testBindings,
+          SHOWCASE_PROMOTION_CODES: 'BBR-T7X,BBR-T7Y',
+          SHOWCASE_PROMOTION_SHOWS: mapping,
+        },
+      );
+
+      expect(response.status).toBe(200);
+      expectNoStoreCacheControl(response);
+      await expect(response.json()).resolves.toEqual({
+        ...capabilities,
+        ...(revealEnabled ? { showcaseRevealEnabled: true } : {}),
+      });
+      expect(createPublicCommerceServices).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     null,

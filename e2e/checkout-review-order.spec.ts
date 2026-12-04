@@ -195,19 +195,20 @@ for (const width of [320, 390, 768, 1440]) {
     const promotion = payment.getByRole('textbox', { name: 'Promo code (optional)', exact: true });
     const promotionDisclosure = payment.getByText('Add a promo code', { exact: true });
     if (width === 390) {
+      const apply = payment.getByRole('button', { name: 'Apply code and continue', exact: true });
       await promotionDisclosure.focus();
       await page.keyboard.press('Enter');
       await promotion.fill('bbr');
-      await pay.click();
+      await apply.click();
       await expect(promotion).toHaveAttribute('aria-invalid', 'true');
       expect(paymentRequests).toHaveLength(0);
       await promotion.fill('bbr-t7x');
       await expect(payment.locator('.checkout-review__total')).toContainText('Total before promo');
       await payment.screenshot({ path: testInfo.outputPath('promo-field.png') });
-      await pay.click();
+      await apply.click();
       await expect(payment.getByRole('alert')).toContainText('Stripe checkout could not be opened.');
       await expect(promotion).toHaveValue('bbr-t7x');
-      await pay.click();
+      await apply.click();
       await expect(payment.getByRole('alert')).toContainText('Stripe checkout could not be opened.');
       expect(paymentRequests).toHaveLength(2);
       expect(paymentRequests[0]).toEqual(paymentRequests[1]);

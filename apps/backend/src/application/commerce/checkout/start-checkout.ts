@@ -73,6 +73,8 @@ type StartCheckoutOptions = {
   productEnvironment?: string;
 };
 
+type StartedCheckout = Pick<HostedCheckoutSession, 'checkoutSessionId' | 'checkoutUrl' | 'showcaseSummary'>;
+
 // Stripe requires 30 minutes remaining on receipt; allow one minute for hold creation and transport.
 const CHECKOUT_HOLD_DURATION_MS = 31 * 60 * 1000;
 const CHECKOUT_PROVIDER_LEASE_MS = 30 * 1000;
@@ -145,7 +147,7 @@ export async function startCheckout(
   command: StartCheckoutCommand,
   featureFlags: FeatureFlagReader = enabledFeatureFlags,
   options: StartCheckoutOptions = {},
-): Promise<Pick<HostedCheckoutSession, 'checkoutSessionId' | 'checkoutUrl'>> {
+): Promise<StartedCheckout> {
   const locker = command.shippingLocker;
   if (
     locker &&
@@ -366,7 +368,7 @@ async function resumeCheckoutAttempt(
   attempt: CheckoutRetryAttempt,
   requestFingerprint: string,
   now = new Date(),
-): Promise<Pick<HostedCheckoutSession, 'checkoutSessionId' | 'checkoutUrl'>> {
+): Promise<StartedCheckout> {
   if (attempt.idempotencyFingerprint !== requestFingerprint) {
     throw new CheckoutIdempotencyConflictError();
   }
@@ -397,6 +399,7 @@ async function resumeCheckoutAttempt(
         return {
           checkoutSessionId: attempt.checkoutSessionId,
           checkoutUrl,
+          ...acceptedShowcaseSummary(attempt, providerSession.showcaseSummary, now),
         };
       }
     }
@@ -422,7 +425,7 @@ async function createCheckoutForHold(
   hold: SessionlessPendingCheckoutOrder | CheckoutRetryAttempt,
   isNewHold: boolean,
   now: Date,
-): Promise<Pick<HostedCheckoutSession, 'checkoutSessionId' | 'checkoutUrl'>> {
+): Promise<StartedCheckout> {
   if (isNewHold) {
     const claim = await checkoutHolds.claimCheckoutProvider(
       hold.id,
@@ -480,6 +483,7 @@ async function createCheckoutForHold(
     return {
       checkoutSessionId: checkoutSession.checkoutSessionId,
       checkoutUrl: checkoutSession.checkoutUrl,
+      ...acceptedShowcaseSummary(hold, checkoutSession.showcaseSummary, now),
     };
   }
 
@@ -503,6 +507,21 @@ async function createCheckoutForHold(
   }
 
   throw isNewHold ? new CheckoutUnavailableError() : new CheckoutRetryableError();
+}
+
+function acceptedShowcaseSummary(
+  hold: SessionlessPendingCheckoutOrder | CheckoutRetryAttempt,
+  showcaseSummary: StartedCheckout['showcaseSummary'],
+  now: Date,
+): Pick<StartedCheckout, 'showcaseSummary'> {
+  if (
+    hold.showcasePromotion &&
+    showcaseSummary &&
+    showcaseSummary.deliveryAmountMinor === hold.acceptedDeliveryAmountMinor &&
+    Date.parse(showcaseSummary.expiresAt) > now.getTime()
+  )
+    return { showcaseSummary };
+  return {};
 }
 
 function createHostedCheckoutRequest(

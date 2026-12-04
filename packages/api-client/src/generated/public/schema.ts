@@ -565,6 +565,16 @@ export type components = {
         StartCheckoutResponse: {
             /** Format: uri */
             checkoutUrl: string;
+            showcase?: {
+                amountDiscountMinor: number;
+                amountTotalMinor: number;
+                /** @enum {string} */
+                currencyCode: "EUR";
+                /** Format: date-time */
+                expiresAt: string;
+                /** @enum {string} */
+                volume: "vol-i" | "vol-ii";
+            };
         };
         StoreCapabilities: {
             nativeCheckout: {
@@ -584,6 +594,8 @@ export type components = {
             };
             /** @enum {boolean} */
             promotionCodesEnabled?: true;
+            /** @enum {boolean} */
+            showcaseRevealEnabled?: true;
         };
         WithdrawalDeclaration: {
             /** @enum {boolean} */

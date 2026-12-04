@@ -11,7 +11,7 @@ import {
 } from '@/components/store/checkout/public-checkout-api';
 
 type Lines = NonNullable<StartCheckoutBody['lines']>;
-const money = (amount: number) =>
+export const formatCheckoutMoney = (amount: number) =>
   new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' }).format(amount / 100);
 
 export function useDeliveryQuote(lines: Lines) {
@@ -80,7 +80,7 @@ export function useDeliveryQuote(lines: Lines) {
     },
     retrying: loading && request.key === key,
     quote,
-    totalDisplay: totalAmountMinor === null ? null : money(totalAmountMinor),
+    totalDisplay: totalAmountMinor === null ? null : formatCheckoutMoney(totalAmountMinor),
   };
 }
 
@@ -129,7 +129,7 @@ export function DeliverySummary({
                 'Choose amount at payment'
               ) : (
                 <span className="font-display leading-none">
-                  {quote ? money(quote.merchandiseGrossMinor) : (pendingItemsDisplay ?? '…')}
+                  {quote ? formatCheckoutMoney(quote.merchandiseGrossMinor) : (pendingItemsDisplay ?? '…')}
                 </span>
               )}
             </dd>
@@ -137,7 +137,7 @@ export function DeliverySummary({
           <div className="flex justify-between gap-4">
             <dt>Delivery</dt>
             <dd>
-              <span className="font-display leading-none">{quote ? money(quote.amountMinor) : '…'}</span>
+              <span className="font-display leading-none">{quote ? formatCheckoutMoney(quote.amountMinor) : '…'}</span>
             </dd>
           </div>
           <div
@@ -152,7 +152,9 @@ export function DeliverySummary({
               {quote?.totalAmountMinor === null ? (
                 'Shown before payment'
               ) : (
-                <span className="font-display leading-none">{quote ? money(quote.totalAmountMinor) : '…'}</span>
+                <span className="font-display leading-none">
+                  {quote ? formatCheckoutMoney(quote.totalAmountMinor) : '…'}
+                </span>
               )}
             </dd>
           </div>

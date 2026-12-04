@@ -269,6 +269,12 @@
             "enum": [
               true
             ]
+          },
+          "showcaseRevealEnabled": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -866,6 +872,43 @@
           "checkoutUrl": {
             "type": "string",
             "format": "uri"
+          },
+          "showcase": {
+            "type": "object",
+            "properties": {
+              "volume": {
+                "type": "string",
+                "enum": [
+                  "vol-i",
+                  "vol-ii"
+                ]
+              },
+              "amountDiscountMinor": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "amountTotalMinor": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "currencyCode": {
+                "type": "string",
+                "enum": [
+                  "EUR"
+                ]
+              },
+              "expiresAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "volume",
+              "amountDiscountMinor",
+              "amountTotalMinor",
+              "currencyCode",
+              "expiresAt"
+            ]
           }
         },
         "required": [

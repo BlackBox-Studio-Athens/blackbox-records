@@ -195,6 +195,7 @@ class InMemoryOrderStateRepository implements OrderStateRepository, CheckoutStoc
     const hold: SessionlessPendingCheckoutOrder = {
       ...EMPTY_PAID_CHECKOUT_ORDER_FIELDS,
       ...input.monetaryPolicy,
+      ...(input.showcaseCode ? { showcasePromotion: true } : {}),
       checkoutCancelUrl: input.checkoutCancelUrl ?? null,
       checkoutExpiresAt: input.checkoutExpiresAt,
       checkoutSessionId: null,
@@ -299,6 +300,7 @@ class InMemoryOrderStateRepository implements OrderStateRepository, CheckoutStoc
       lines: record.lines ?? [],
       monetaryPolicyReference: record.monetaryPolicyReference ?? null,
       newsletterOptIn: record.newsletterOptIn,
+      ...('showcasePromotion' in record && record.showcasePromotion === true ? { showcasePromotion: true } : {}),
       status: record.status,
     };
   }
@@ -1952,6 +1954,74 @@ describe('checkout use cases', () => {
     expect(catalogReconciler.calls).toHaveLength(reconciliationCount);
     expect(checkoutGateway.createHostedCheckoutSession).toHaveBeenCalledTimes(1);
     expect(checkoutGateway.readCheckoutSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the created and resumed provider showcase totals only while the accepted delivery and expiry match', async () => {
+    const now = new Date('2027-01-15T12:00:00.000Z');
+    const expiresAt = new Date('2027-01-15T12:31:00.000Z').toISOString();
+    const create = vi.fn<CheckoutGateway['createHostedCheckoutSession']>(async (request) => {
+      if (!request.monetaryPolicy) throw new Error('Expected the accepted delivery policy.');
+      const deliveryAmountMinor = request.monetaryPolicy.acceptedDeliveryAmountMinor;
+      return {
+        checkoutSessionId: checkoutSessionId('cs_test_123'),
+        checkoutUrl: 'https://checkout.stripe.test/session/cs_test_123',
+        checkoutExpiresAt: new Date(expiresAt),
+        showcaseSummary: {
+          amountDiscountMinor: 420,
+          amountTotalMinor: 2380 + deliveryAmountMinor,
+          deliveryAmountMinor,
+          currencyCode: 'EUR',
+          expiresAt,
+        },
+      };
+    });
+    checkoutGateway.createHostedCheckoutSession = create;
+    const checkout = () =>
+      startCheckout(
+        storeItems,
+        itemAvailability,
+        stock,
+        catalogReconciler,
+        productProjections,
+        checkoutGateway,
+        orders,
+        {
+          cancelUrl: 'https://example.com/checkout',
+          successUrl: 'https://example.com/return',
+          storeItemSlug: storeItem.storeItemSlug,
+          variantId: storeItem.variantId,
+          idempotencyKey: 'checkout-test-showcase',
+          showcaseCode: 'BBR-T7X',
+        },
+        undefined,
+        { now },
+      );
+    const prepared = await checkout();
+    expect(prepared.showcaseSummary).toMatchObject({ amountDiscountMinor: 420, expiresAt });
+    expect(checkoutGateway.readCheckoutSession).not.toHaveBeenCalled();
+
+    const summary = prepared.showcaseSummary!;
+    const resumedSummary = { ...summary, amountTotalMinor: summary.amountTotalMinor + 1 };
+    const provider = {
+      ...(await checkoutGateway.readCheckoutSession(prepared.checkoutSessionId)),
+      paymentStatus: 'unpaid' as const,
+      status: 'open' as const,
+    };
+    checkoutGateway.readCheckoutSession = vi
+      .fn<CheckoutGateway['readCheckoutSession']>()
+      .mockResolvedValueOnce({ ...provider, showcaseSummary: resumedSummary })
+      .mockResolvedValueOnce({ ...provider, showcaseSummary: { ...resumedSummary, deliveryAmountMinor: 9999 } })
+      .mockResolvedValueOnce({ ...provider, showcaseSummary: { ...resumedSummary, expiresAt: now.toISOString() } });
+    await expect(checkout()).resolves.toEqual({ ...prepared, showcaseSummary: resumedSummary });
+    await expect(checkout()).resolves.toEqual({
+      checkoutSessionId: prepared.checkoutSessionId,
+      checkoutUrl: prepared.checkoutUrl,
+    });
+    await expect(checkout()).resolves.toEqual({
+      checkoutSessionId: prepared.checkoutSessionId,
+      checkoutUrl: prepared.checkoutUrl,
+    });
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ showcasePromotion: true }));
   });
 
   it.each([

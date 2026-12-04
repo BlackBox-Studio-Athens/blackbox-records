@@ -94,6 +94,15 @@ export type HostedCheckoutSession = {
   checkoutExpiresAt: Date;
   checkoutSessionId: CheckoutSessionId;
   checkoutUrl: string;
+  showcaseSummary?: PreparedShowcaseCheckout;
+};
+
+export type PreparedShowcaseCheckout = {
+  amountDiscountMinor: number;
+  amountTotalMinor: number;
+  currencyCode: 'EUR';
+  deliveryAmountMinor: number;
+  expiresAt: string;
 };
 
 export type StripeCheckoutSessionStatus = 'open' | 'complete' | 'expired' | null;
@@ -139,6 +148,7 @@ export type StripeCheckoutSessionState = {
   paymentStatus: StripeCheckoutPaymentStatus;
   shippingAddress: StripeCheckoutAddressSnapshot | null;
   shippingRecipientName: string | null;
+  showcaseSummary?: PreparedShowcaseCheckout;
   stripePaymentIntentId?: PaymentIntentId | null;
   status: StripeCheckoutSessionStatus;
 };

@@ -110,6 +110,59 @@ describe('StripeCheckoutGateway', () => {
     await gateway.readCheckoutSession(checkoutSessionId('cs_test_expanded'));
     expect(retrieve).toHaveBeenCalledWith('cs_test_expanded', { expand: ['shipping_cost.taxes'] });
   });
+
+  it('returns the provider discount, total including delivery and expiry on create and retrieve', async () => {
+    const sessionId = checkoutSessionId('cs_test_showcase');
+    const expiresAt = new Date('2027-01-15T12:31:00.000Z');
+    const session = {
+      id: sessionId,
+      expires_at: expiresAt.getTime() / 1000,
+      url: 'https://checkout.stripe.test/showcase',
+      status: 'open',
+      payment_status: 'unpaid',
+      currency: 'eur',
+      discounts: [{ coupon: 'bbr-december-2026-showcase' }],
+      amount_total: 1150,
+      total_details: { amount_discount: 150, amount_shipping: 300 },
+    };
+    const create = vi.fn().mockResolvedValue(session);
+    const retrieve = vi.fn().mockResolvedValue(session);
+    const gateway = new StripeCheckoutGateway({ checkout: { sessions: { create, retrieve } } } as never, 'pmc_test');
+    const expected = {
+      amountDiscountMinor: 150,
+      amountTotalMinor: 1150,
+      currencyCode: 'EUR',
+      deliveryAmountMinor: 300,
+      expiresAt: expiresAt.toISOString(),
+    };
+    const hosted = await gateway.createHostedCheckoutSession({
+      checkoutExpiresAt: expiresAt,
+      orderId: 'order_showcase',
+      cancelUrl: 'https://example.com/cancel',
+      successUrl: 'https://example.com/return',
+      monetaryPolicy: {
+        acceptedDeliveryAmountMinor: 300,
+        acceptedParcelTier: 'manual',
+        monetaryPolicyReference: quantityBandPolicyReferences.uat,
+      },
+      showcasePromotion: true,
+    });
+    expect(hosted.showcaseSummary).toEqual(expected);
+    expect(retrieve).not.toHaveBeenCalled();
+    expect((await gateway.readCheckoutSession(sessionId)).showcaseSummary).toEqual(expected);
+
+    for (const invalid of [
+      { discounts: [{ coupon: 'different_coupon' }] },
+      { total_details: { amount_discount: 0, amount_shipping: 300 } },
+      { total_details: { amount_discount: 150, amount_shipping: 0 } },
+      { amount_total: Number.MAX_SAFE_INTEGER + 1 },
+      { currency: 'usd' },
+      { expires_at: null },
+    ]) {
+      retrieve.mockResolvedValueOnce({ ...session, ...invalid });
+      expect((await gateway.readCheckoutSession(sessionId)).showcaseSummary).toBeUndefined();
+    }
+  });
   it.each([false, true, undefined])('distinguishes automatic tax enabled=%s from absent evidence', async (enabled) => {
     const gateway = new StripeCheckoutGateway(
       {

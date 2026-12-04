@@ -19,13 +19,15 @@ import {
   startHostedCheckout,
   type CheckoutOfferInitialAvailability,
   type CheckoutOfferStatusView,
+  type HostedCheckoutStartState,
 } from './checkout-offer-status-state';
-import { DeliverySummary, useDeliveryQuote } from './DeliverySummary';
+import { DeliverySummary, formatCheckoutMoney, useDeliveryQuote } from './DeliverySummary';
 import PurchaseInformation, { NEWSLETTER_CONSENT_LABEL, PrivacyLink } from '@/platform/components/PurchaseInformation';
 import { createCheckoutShippingGateView } from './checkout-shipping-step-state';
 import { createCartLineItemSnapshotFromWorkerOffer, type StoreItemCartSeed } from './StoreItemPurchaseActions';
 import { checkoutAttemptFingerprint, clearCheckoutAttempt, getOrCreateCheckoutAttempt } from './checkout-attempt';
 import CheckoutLockerPanel, { type CheckoutLockerChoice } from './CheckoutLockerPanel';
+import { ShowcaseCheckoutReveal } from './ShowcaseCheckoutReveal';
 import { BOXNOW_LOCKER_CHOSEN_EVENT } from './boxnow-locker';
 
 export const LOCKER_REQUIRED_COPY = 'Choose a locker above to continue.';
@@ -38,6 +40,16 @@ interface CheckoutOfferStatusProps {
   showReviewSiteMarker?: boolean;
   storeItemSlug?: string;
   api?: PublicCheckoutApi;
+}
+
+type PreparedShowcase = Extract<HostedCheckoutStartState, { kind: 'showcase' }> & {
+  fingerprint: string;
+  attemptId: string;
+};
+type CheckoutPaymentPhase = 'idle' | 'preparing' | 'opening';
+
+function promotionFingerprint(attempt: Parameters<typeof checkoutAttemptFingerprint>[0], code: string) {
+  return JSON.stringify([checkoutAttemptFingerprint(attempt), code]);
 }
 
 export const STRIPE_CHECKOUT_CTA_COPY = 'Continue to Payment';
@@ -89,12 +101,16 @@ export default function CheckoutOfferStatus({
   const [view, setView] = useState<CheckoutOfferStatusView>(() => createInitialCheckoutOfferView(initialAvailability));
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [checkoutAttemptTerminal, setCheckoutAttemptTerminal] = useState(false);
-  const [isStartingCheckout, setIsStartingCheckout] = useState(false);
+  const [paymentPhase, setPaymentPhase] = useState<CheckoutPaymentPhase>('idle');
+  const isStartingCheckout = paymentPhase !== 'idle';
   const [isNewsletterOptedIn, setIsNewsletterOptedIn] = useState(false);
   const [promotionOpen, setPromotionOpen] = useState(false);
   const [promotionInput, setPromotionInput] = useState('');
   const [promotionError, setPromotionError] = useState<string | null>(null);
   const promotionAttempt = useRef<{ fingerprint: string; id: string } | null>(null);
+  const [preparedShowcase, setPreparedShowcase] = useState<PreparedShowcase | null>(null);
+  const navigatingToPayment = useRef(false);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
   const [cartLines, setCartLines] = useState<CartLine[]>();
   const [workerFallbackLineItem, setWorkerFallbackLineItem] = useState<CartLineItemSnapshot | null>(fallbackLineItem);
   const [lockerChoice, setLockerChoice] = useState<CheckoutLockerChoice>({ kind: 'none' });
@@ -131,11 +147,28 @@ export default function CheckoutOfferStatus({
     quoteTotalDisplay: delivery.totalDisplay,
   });
   const canShowPayment = view.canStartCheckout && shippingGateView.canContinueToPayment && hasCheckoutLine;
+  const reviewSitePaymentNotice =
+    showReviewSiteMarker && canShowPayment ? 'Test checkout. No real payment will be taken.' : undefined;
   const merchandiseGrossMinor = delivery.quote?.merchandiseGrossMinor;
   const canEnterPromotion =
     view.promotionCodesEnabled === true && merchandiseGrossMinor !== null && merchandiseGrossMinor !== undefined;
   const canShowPromotion = canEnterPromotion || (view.promotionCodesEnabled === true && delivery.loading);
   const promotionCode = canEnterPromotion ? promotionInput.trim().toUpperCase() : '';
+  const isApplyingPromo = Boolean(promotionCode) && paymentPhase === 'preparing';
+  const payLabel =
+    promotionCode && !payView.isWaitingForQuote && paymentPhase !== 'opening'
+      ? isApplyingPromo
+        ? 'Applying code'
+        : 'Apply code and continue'
+      : payView.label;
+  const currentAttempt = preparedShowcase && cartLines ? checkoutAttemptFor(cartLines) : null;
+  const activeShowcase =
+    preparedShowcase &&
+    currentAttempt &&
+    preparedShowcase.fingerprint === promotionFingerprint(currentAttempt, promotionCode)
+      ? preparedShowcase
+      : null;
+  const showPromotionEntry = canShowPromotion && !activeShowcase;
   const badgeLabel = isCartLoading
     ? 'Loading your cart'
     : !hasCheckoutLine
@@ -211,7 +244,10 @@ export default function CheckoutOfferStatus({
   // The stored idempotency key makes a second press resume the same Worker checkout attempt.
   useEffect(() => {
     function resetRestoredCheckout(event: PageTransitionEvent) {
-      if (event.persisted) setIsStartingCheckout(false);
+      if (event.persisted) {
+        navigatingToPayment.current = false;
+        setPaymentPhase('idle');
+      }
     }
     window.addEventListener('pageshow', resetRestoredCheckout);
     return () => window.removeEventListener('pageshow', resetRestoredCheckout);
@@ -225,8 +261,54 @@ export default function CheckoutOfferStatus({
     );
   }
 
+  function checkoutAttemptFor(lines: CartLine[]) {
+    const primaryLine = lines[0] ?? workerFallbackLineItem;
+    const variantId = lines[0]?.variantId ?? view.variantId;
+    if (!primaryLine || !variantId || lockerChoice.kind === 'none') return null;
+    return {
+      lines,
+      locker: lockerChoice.kind === 'locker' ? lockerChoice.locker : ('fallback' as const),
+      newsletterOptIn: isNewsletterOptedIn,
+      storeItemSlug: primaryLine.storeItemSlug,
+      variantId,
+    };
+  }
+
+  function openPreparedPayment(checkoutUrl: string) {
+    if (navigatingToPayment.current) return;
+    navigatingToPayment.current = true;
+    setPaymentPhase('opening');
+    try {
+      window.location.assign(checkoutUrl);
+    } catch {
+      navigatingToPayment.current = false;
+      setPaymentPhase('idle');
+      setCheckoutError('Stripe checkout could not be opened. Please retry shortly.');
+    }
+  }
+
+  function continueShowcase(prepared: PreparedShowcase) {
+    const lines = readStoreCartState(window.localStorage).lines;
+    const attempt = checkoutAttemptFor(lines);
+    if (!attempt || prepared.fingerprint !== promotionFingerprint(attempt, promotionCode)) {
+      setCartLines(lines);
+      setPreparedShowcase(null);
+      setCheckoutError('Your checkout changed. Review your order before continuing.');
+      reviewHeading.current?.focus();
+      return;
+    }
+    if (Date.parse(prepared.showcase.expiresAt) <= Date.now()) {
+      promotionAttempt.current = null;
+      setPreparedShowcase(null);
+      setCheckoutError('This payment session expired. Apply your code again to continue.');
+      reviewHeading.current?.focus();
+      return;
+    }
+    openPreparedPayment(prepared.checkoutUrl);
+  }
+
   async function handleStartCheckout() {
-    if (!delivery.quote || delivery.loading || !hasLockerChoice) return;
+    if (isStartingCheckout || !delivery.quote || delivery.loading || !hasLockerChoice) return;
     if (promotionCode && !/^BBR-[A-Z0-9]{3}$/.test(promotionCode)) {
       setPromotionOpen(true);
       setPromotionError('Enter BBR- followed by the three characters on your card.');
@@ -240,8 +322,8 @@ export default function CheckoutOfferStatus({
       return;
     }
 
-    const fallbackStartLine = currentCartLines[0] ?? workerFallbackLineItem;
-    if (!fallbackStartLine || (currentCartLines.length === 0 && !view.variantId)) {
+    const checkoutAttempt = checkoutAttemptFor(currentCartLines);
+    if (!checkoutAttempt) {
       setCheckoutError('Checkout is not ready for this item yet.');
       return;
     }
@@ -249,20 +331,11 @@ export default function CheckoutOfferStatus({
     setCheckoutError(null);
     setPromotionError(null);
     setCheckoutAttemptTerminal(false);
-    setIsStartingCheckout(true);
+    setPaymentPhase('preparing');
 
-    const primaryVariantId = currentCartLines[0]?.variantId ?? view.variantId ?? fallbackStartLine.variantId;
-    const locker = lockerChoice.kind === 'locker' ? lockerChoice.locker : ('fallback' as const);
-    const checkoutAttempt = {
-      lines: currentCartLines,
-      locker,
-      newsletterOptIn: isNewsletterOptedIn,
-      storeItemSlug: fallbackStartLine.storeItemSlug,
-      variantId: primaryVariantId,
-    };
+    const fingerprint = promotionCode ? promotionFingerprint(checkoutAttempt, promotionCode) : null;
     let idempotencyKey: string;
-    if (promotionCode) {
-      const fingerprint = JSON.stringify([checkoutAttemptFingerprint(checkoutAttempt), promotionCode]);
+    if (fingerprint) {
       if (promotionAttempt.current?.fingerprint !== fingerprint) {
         promotionAttempt.current = { fingerprint, id: crypto.randomUUID() };
       }
@@ -271,18 +344,19 @@ export default function CheckoutOfferStatus({
       idempotencyKey = getOrCreateCheckoutAttempt(checkoutAttempt);
     }
     const checkoutState = await startHostedCheckout({
+      ...checkoutAttempt,
       api: checkoutApi,
       idempotencyKey,
-      lines: currentCartLines,
-      locker,
-      newsletterOptIn: isNewsletterOptedIn,
       promotionCode,
-      storeItemSlug: fallbackStartLine.storeItemSlug,
-      variantId: primaryVariantId,
     });
 
-    if (checkoutState.kind === 'redirect') {
-      window.location.assign(checkoutState.checkoutUrl);
+    if (checkoutState.kind !== 'error') {
+      if (checkoutState.kind === 'showcase' && fingerprint) {
+        setPreparedShowcase({ ...checkoutState, fingerprint, attemptId: idempotencyKey });
+        setPaymentPhase('idle');
+      } else {
+        openPreparedPayment(checkoutState.checkoutUrl);
+      }
       return;
     }
 
@@ -293,7 +367,7 @@ export default function CheckoutOfferStatus({
       setCheckoutError(checkoutState.message);
     }
     setCheckoutAttemptTerminal(checkoutState.code === 'checkout_attempt_terminal');
-    setIsStartingCheckout(false);
+    setPaymentPhase('idle');
   }
 
   function clearCheckoutError() {
@@ -313,7 +387,9 @@ export default function CheckoutOfferStatus({
       >
         <CardContent className="checkout-review__panel-content lg:gap-2! lg:py-4!">
           <div className="checkout-review__panel-heading">
-            <h2 className="checkout-review__panel-title">Review and Pay</h2>
+            <h2 className="checkout-review__panel-title" ref={reviewHeading} tabIndex={-1}>
+              Review and Pay
+            </h2>
             <Badge variant="outline" className={badgeClassName}>
               {badgeLabel}
             </Badge>
@@ -346,8 +422,8 @@ export default function CheckoutOfferStatus({
 
             {canShowPayment ? (
               <>
-                <div className={cn('grid gap-4', canShowPromotion && 'lg:grid-cols-[2fr_3fr] lg:items-start')}>
-                  {canShowPromotion && (
+                <div className={cn('grid gap-4', showPromotionEntry && 'lg:grid-cols-[2fr_3fr] lg:items-start')}>
+                  {showPromotionEntry && (
                     <details open={promotionOpen} onToggle={(event) => setPromotionOpen(event.currentTarget.open)}>
                       <summary className="min-h-11 cursor-pointer content-center text-xs underline underline-offset-3">
                         Add a promo code
@@ -378,7 +454,7 @@ export default function CheckoutOfferStatus({
                           </p>
                         ) : (
                           <p id="checkout-promotion-hint" className="text-xs text-muted-foreground">
-                            Your discount will appear on the payment page.
+                            Apply your code to see your discount before payment.
                           </p>
                         )}
                       </div>
@@ -399,61 +475,73 @@ export default function CheckoutOfferStatus({
                   </div>
                 </div>
 
-                {showReviewSiteMarker && (
+                {reviewSitePaymentNotice && !activeShowcase && (
                   <p
                     className="text-xs font-semibold leading-relaxed text-foreground"
                     data-review-site-checkout-warning
                   >
-                    Test checkout. No real payment will be taken.
+                    {reviewSitePaymentNotice}
                   </p>
                 )}
 
-                <div className="checkout-review__payment-handoff">
-                  <Button
-                    type="button"
-                    variant={payView.variant}
-                    className={cn(
-                      'checkout-review__pay whitespace-normal',
-                      payView.isWaitingForQuote && 'text-muted-foreground disabled:opacity-100',
+                {activeShowcase ? (
+                  <ShowcaseCheckoutReveal
+                    key={activeShowcase.attemptId}
+                    selectionSeed={activeShowcase.attemptId}
+                    volume={activeShowcase.showcase.volume}
+                    savingsText={formatCheckoutMoney(activeShowcase.showcase.amountDiscountMinor)}
+                    totalText={formatCheckoutMoney(activeShowcase.showcase.amountTotalMinor)}
+                    {...(reviewSitePaymentNotice ? { paymentNotice: reviewSitePaymentNotice } : {})}
+                    onContinue={() => continueShowcase(activeShowcase)}
+                  />
+                ) : (
+                  <div className="checkout-review__payment-handoff">
+                    <Button
+                      type="button"
+                      variant={payView.variant}
+                      className={cn(
+                        'checkout-review__pay whitespace-normal',
+                        payView.isWaitingForQuote && 'text-muted-foreground disabled:opacity-100',
+                      )}
+                      disabled={isStartingCheckout || delivery.loading || !delivery.quote || !hasLockerChoice}
+                      aria-describedby={hasLockerChoice ? undefined : 'checkout-locker-required'}
+                      aria-busy={isStartingCheckout || payView.isWaitingForQuote ? 'true' : undefined}
+                      data-checkout-pay-state={payView.variant === 'default' ? 'ready' : 'waiting'}
+                      onClick={() => {
+                        void handleStartCheckout();
+                      }}
+                    >
+                      {isStartingCheckout || payView.isWaitingForQuote ? (
+                        <LoadingButtonContent label={payLabel} />
+                      ) : (
+                        <>
+                          <span className="min-w-0 leading-tight">{payLabel}</span>
+                          {payView.amountDisplay && (
+                            <span className="sr-only" aria-hidden="true" data-checkout-pay-amount>
+                              {payView.amountDisplay}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </Button>
+                    {!hasLockerChoice && (
+                      <p className="checkout-review__note" id="checkout-locker-required">
+                        {LOCKER_REQUIRED_COPY}
+                      </p>
                     )}
-                    disabled={isStartingCheckout || delivery.loading || !delivery.quote || !hasLockerChoice}
-                    aria-describedby={hasLockerChoice ? undefined : 'checkout-locker-required'}
-                    aria-busy={isStartingCheckout || payView.isWaitingForQuote ? 'true' : undefined}
-                    data-checkout-pay-state={payView.variant === 'default' ? 'ready' : 'waiting'}
-                    onClick={() => {
-                      void handleStartCheckout();
-                    }}
-                  >
-                    {isStartingCheckout || payView.isWaitingForQuote ? (
-                      <LoadingButtonContent label={payView.label} />
-                    ) : (
-                      <>
-                        <span className="min-w-0 leading-tight">{payView.label}</span>
-                        {payView.amountDisplay && (
-                          <span className="sr-only" aria-hidden="true" data-checkout-pay-amount>
-                            {payView.amountDisplay}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </Button>
-                  {!hasLockerChoice && (
-                    <p className="checkout-review__note" id="checkout-locker-required">
-                      {LOCKER_REQUIRED_COPY}
-                    </p>
-                  )}
-                  <div className="checkout-review__stripe-badge">
-                    {payView.badgeSrc && hasLockerChoice && (
-                      <img
-                        src={payView.badgeSrc}
-                        alt="Powered by Stripe"
-                        width="150"
-                        height="34"
-                        data-checkout-stripe-badge
-                      />
-                    )}
+                    <div className="checkout-review__stripe-badge">
+                      {payView.badgeSrc && hasLockerChoice && (
+                        <img
+                          src={payView.badgeSrc}
+                          alt="Powered by Stripe"
+                          width="150"
+                          height="34"
+                          data-checkout-stripe-badge
+                        />
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
               </>
             ) : (
               <p className="text-xs leading-relaxed text-muted-foreground">
@@ -497,7 +585,9 @@ export default function CheckoutOfferStatus({
 
             {isStartingCheckout && (
               <p className="text-xs leading-relaxed text-muted-foreground" aria-live="polite">
-                Opening Stripe Checkout. Keep this tab open while the secure payment page loads.
+                {isApplyingPromo
+                  ? 'Checking the promo code and preparing payment.'
+                  : 'Opening Stripe Checkout. Keep this tab open while the secure payment page loads.'}
               </p>
             )}
           </div>

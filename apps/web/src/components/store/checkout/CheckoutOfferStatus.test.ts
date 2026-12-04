@@ -20,7 +20,12 @@ import {
   WAITING_FOR_SHIPPING_QUOTE_COPY,
 } from './CheckoutOfferStatus';
 import CheckoutOfferStatus from './CheckoutOfferStatus';
-import { PublicCheckoutApiError, type PublicCheckoutApi, type PublicStoreOffer } from './public-checkout-api';
+import {
+  PublicCheckoutApiError,
+  type PublicCheckoutApi,
+  type PublicStoreOffer,
+  type StartCheckoutResponse,
+} from './public-checkout-api';
 
 const cartState = vi.hoisted(() => {
   const state: { lines: CartLine[] } = { lines: [] };
@@ -365,6 +370,48 @@ describe('CheckoutOfferStatus helpers', () => {
       storeItemSlug: 'disintegration-black-vinyl-lp',
       variantId: 'variant_disintegration-black-vinyl-lp_standard',
     });
+  });
+
+  const showcase = {
+    volume: 'vol-i',
+    amountDiscountMinor: 420,
+    amountTotalMinor: 2630,
+    currencyCode: 'EUR',
+    expiresAt: '2099-12-01T10:00:00.000Z',
+  } satisfies StartCheckoutResponse['showcase'];
+
+  it.each([
+    { code: 'BBR-T7X', payload: showcase, expected: 'showcase' },
+    { code: 'BBR-T7X', payload: { ...showcase, volume: 'vol-ii' }, expected: 'showcase' },
+    { code: 'BBR-T7X', payload: undefined, expected: 'redirect' },
+    { code: 'BBR-T7X', payload: { ...showcase, volume: 'vol-iii' }, expected: 'redirect' },
+    { code: 'BBR-T7X', payload: { ...showcase, amountDiscountMinor: 4.2 }, expected: 'redirect' },
+    { code: 'BBR-T7X', payload: { ...showcase, amountTotalMinor: -1 }, expected: 'redirect' },
+    { code: 'BBR-T7X', payload: { ...showcase, currencyCode: 'USD' }, expected: 'redirect' },
+    { code: 'BBR-T7X', payload: { ...showcase, expiresAt: 'unknown' }, expected: 'redirect' },
+    { code: 'BBR-T7X', payload: { ...showcase, expiresAt: '2099' }, expected: 'redirect' },
+    { code: '', payload: showcase, expected: 'redirect' },
+  ])('uses the hosted handoff for reveal state $expected', async ({ code, payload, expected }) => {
+    const checkoutUrl = 'https://checkout.stripe.test/session/cs_test_prepared#checkout';
+    const api: PublicCheckoutApi = {
+      readStoreCapabilities: vi.fn(),
+      readCheckoutState: vi.fn(),
+      readStoreOffer: vi.fn(),
+      readStoreOfferVariants: vi.fn(),
+      registerNewsletterSignup: vi.fn(),
+      requestAvailabilityAlert: vi.fn(),
+      startCheckout: vi.fn(async (): Promise<StartCheckoutResponse> =>
+        payload === undefined
+          ? { checkoutUrl }
+          : { checkoutUrl, showcase: payload as NonNullable<StartCheckoutResponse['showcase']> },
+      ),
+    };
+
+    await expect(
+      startHostedCheckout({ api, promotionCode: code, storeItemSlug: 'edition', variantId: 'standard' }),
+    ).resolves.toEqual(
+      expected === 'showcase' ? { checkoutUrl, kind: expected, showcase: payload } : { checkoutUrl, kind: expected },
+    );
   });
 
   it('does not start checkout when Worker eligibility is missing the variant id', () => {

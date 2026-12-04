@@ -6,6 +6,7 @@ export type {
   FinalizedCheckoutSessionLineItem,
   HostedCheckoutSession,
   HostedCheckoutSessionRequest,
+  PreparedShowcaseCheckout,
   StripeCheckoutAddressSnapshot,
   StripeCheckoutCustomerSnapshot,
   StripeCheckoutPaymentStatus,

@@ -21,7 +21,7 @@ import {
   type CheckoutSessionId,
 } from '../../domain/commerce';
 import type { AppBindings } from '../../platform/env';
-import { toStripeCheckoutSessionState } from './stripe-checkout-session-state';
+import { readPreparedShowcaseCheckout, toStripeCheckoutSessionState } from './stripe-checkout-session-state';
 
 const STRIPE_API_VERSION = '2026-09-30.endive';
 const DEFAULT_STRIPE_PROTOCOL = 'https';
@@ -130,9 +130,11 @@ export class StripeCheckoutGateway implements CheckoutGateway {
       throw new CheckoutCreationError(false, { ...identity, checkoutUrl: session.url ?? undefined });
     }
 
+    const showcaseSummary = request.showcasePromotion ? readPreparedShowcaseCheckout(session) : undefined;
     return {
       ...identity,
       checkoutUrl: session.url,
+      ...(showcaseSummary ? { showcaseSummary } : {}),
     };
   }
 
