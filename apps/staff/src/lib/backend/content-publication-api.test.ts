@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { readContentPublications, publishSavedContent } from './content-publication-api';
+import {
+  ContentPublicationError,
+  readContentPublications,
+  readPublicationReview,
+  publishSavedContent,
+} from './content-publication-api';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -59,8 +64,32 @@ it('preserves a publication conflict status so the form can stop retrying a stal
     }),
   ).rejects.toMatchObject({
     status: 409,
+    code: 'publication_conflict',
     message: 'The publication request conflicts with another request.',
   });
+});
+
+it.each([readPublicationReview, publishSavedContent])('keeps the typed rejection and safe detail', async (request) => {
+  const detail = 'A selected draft changed. Review its latest saved version.';
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json(
+        {
+          type: '/problems/selected_draft_changed',
+          code: 'selected_draft_changed',
+          detail,
+        },
+        { status: 409 },
+      ),
+    ),
+  );
+  const failure = request('', {
+    id: 'request-one',
+    records: [{ collection: 'artists', recordId: 'artist-one', expectedRevision: 'old-revision' }],
+  });
+  await expect(failure).rejects.toBeInstanceOf(ContentPublicationError);
+  await expect(failure).rejects.toMatchObject({ status: 409, code: 'selected_draft_changed', message: detail });
 });
 
 it('maps a legacy CMS code to safe copy during deploy skew', async () => {
@@ -78,4 +107,21 @@ it('maps a legacy CMS code to safe copy during deploy skew', async () => {
     status: 409,
     message: 'The requested revision is not published.',
   });
+});
+
+it.each([
+  [400, 'invalid_publication_request', 'The publication request is invalid. Review the selection and retry.'],
+  [403, 'publication_forbidden', 'Sign in again to publish.'],
+  [409, 'publication_baseline_missing', 'A label administrator must set up the website before you can publish.'],
+])('exposes publication rejection %s with its code and detail', async (status, code, detail) => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ type: `/problems/${code}`, code, detail }, { status })),
+  );
+  await expect(
+    publishSavedContent('', {
+      id: 'request-one',
+      records: [{ collection: 'artists', recordId: 'artist-one', expectedRevision: 'revision-one' }],
+    }),
+  ).rejects.toMatchObject({ status, code, message: detail });
 });

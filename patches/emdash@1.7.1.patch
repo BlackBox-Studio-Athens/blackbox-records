@@ -1,8 +1,128 @@
-diff --git a/dist/api--PYoyeTo.mjs b/dist/api--PYoyeTo.mjs
-index 7c352261..cd7266c8 100644
---- a/dist/api--PYoyeTo.mjs
-+++ b/dist/api--PYoyeTo.mjs
-@@ -1499,12 +1499,14 @@ async function handleContentDuplicate(db, collection, id, authorId) {
+diff --git a/dist/astro/routes/api/content/_collection_/_id_.mjs b/dist/astro/routes/api/content/_collection_/_id_.mjs
+index 86082f3..8600b07 100644
+--- a/dist/astro/routes/api/content/_collection_/_id_.mjs
++++ b/dist/astro/routes/api/content/_collection_/_id_.mjs
+@@ -1,6 +1,6 @@
+ import { r as mapErrorStatus } from "../../../../../errors-DW8D47_2.mjs";
+ import { i as unwrapResult, n as apiSuccess, t as apiError } from "../../../../../error-DrLQblU6.mjs";
+-import { n as parseBody, t as isParseError } from "../../../../../parse-B8ACWP3Y.mjs";
++import { n as parseBody, r as parseOptionalBody, t as isParseError } from "../../../../../parse-B8ACWP3Y.mjs";
+ import { un as contentUpdateBody } from "../../../../../entry-lock-CZQFghNV.mjs";
+ import { c as requireOwnerPerm, d as toPublishedView, l as requirePerm } from "../../../../../authorize-mEGTOyKN.mjs";
+ import { r as saveContent } from "../../../../../content-save-0XKPWdbj.mjs";
+@@ -98,7 +98,9 @@ const PUT = async ({ params, request, locals, cache }) => {
+ 	if (result.liveContentChanged !== false) await invalidateRouteCache(cache, [collection, resolvedId]);
+ 	return unwrapResult(result);
+ };
+-const DELETE = async ({ params, locals, url, cache }) => {
++const DELETE = async ({ params, request, locals, url, cache }) => {
++	const body = await parseOptionalBody(request, contentUpdateBody, {});
++	if (isParseError(body)) return body;
+ 	const { emdash, user } = locals;
+ 	const collection = params.collection;
+ 	const id = params.id;
+@@ -114,10 +116,13 @@ const DELETE = async ({ params, locals, url, cache }) => {
+ 	const resolvedId = deleteItem.id;
+ 	const refusal = await claimEntryLockForWrite(emdash.db, collection, resolvedId, user.id, { override: url.searchParams.get("overrideLock") === "true" });
+ 	if (refusal) return apiError(refusal.code, refusal.message, mapErrorStatus(refusal.code), { ...refusal.details });
+-	const result = await emdash.handleContentDelete(collection, resolvedId, { actor: {
+-		id: user.id,
+-		role: user.role
+-	} });
++	const result = await emdash.handleContentDelete(collection, resolvedId, {
++		_rev: body._rev,
++		actor: {
++			id: user.id,
++			role: user.role
++		}
++	});
+ 	if (!result.success) return unwrapResult(result);
+ 	await invalidateRouteCache(cache, [collection, resolvedId]);
+ 	return unwrapResult(result);
+diff --git a/dist/config-yeS3mruJ.d.mts b/dist/config-yeS3mruJ.d.mts
+index 4e7487b..cbea215 100644
+--- a/dist/config-yeS3mruJ.d.mts
++++ b/dist/config-yeS3mruJ.d.mts
+@@ -992,7 +992,7 @@ declare function handleContentDuplicate(db: Kysely<Database>, collection: string
+ /**
+  * Delete content item (soft delete - moves to trash)
+  */
+-declare function handleContentDelete(db: Kysely<Database>, collection: string, id: string): Promise<ApiResult<{
++declare function handleContentDelete(db: Kysely<Database>, collection: string, id: string, rev?: string): Promise<ApiResult<{
+   deleted: true;
+   id: string;
+ }>>;
+@@ -3813,6 +3813,7 @@ declare class EmDashRuntime {
+   }>;
+   handleContentDelete(collection: string, id: string, options?: {
+     actor?: ActorInfo;
++    _rev?: string;
+   }): Promise<ApiResult<{
+     deleted: true;
+     id: string;
+diff --git a/dist/content-BqMEkkI-.mjs b/dist/content-BqMEkkI-.mjs
+index 758d6a7..520b50d 100644
+--- a/dist/content-BqMEkkI-.mjs
++++ b/dist/content-BqMEkkI-.mjs
+@@ -1229,14 +1229,15 @@ var ContentRepository = class {
+ 	/**
+ 	* Delete content (soft delete - moves to trash)
+ 	*/
+-	async delete(type, id) {
++	async delete(type, id, expected) {
+ 		const tableName = getTableName(type);
+ 		const now = (/* @__PURE__ */ new Date()).toISOString();
+ 		const changed = ((await sql`
+ 			UPDATE ${sql.ref(tableName)}
+-			SET deleted_at = ${now}
++			SET deleted_at = ${now}, version = version + 1, updated_at = ${now}
+ 			WHERE id = ${id}
+ 			AND deleted_at IS NULL
++			AND (${expected ? sql`version = ${expected.version} AND updated_at = ${expected.updatedAt}` : sql`1 = 1`})
+ 		`.execute(this.db)).numAffectedRows ?? 0n) > 0n;
+ 		if (changed) {
+ 			invalidateCollectionCache(type);
+diff --git a/dist/emdash-runtime-D3BkY6sR.mjs b/dist/emdash-runtime-D3BkY6sR.mjs
+index 68dd613..5e95392 100644
+--- a/dist/emdash-runtime-D3BkY6sR.mjs
++++ b/dist/emdash-runtime-D3BkY6sR.mjs
+@@ -3740,8 +3740,8 @@ var EmDashRuntime = class EmDashRuntime {
+ 			if (!resolvedItem) return {
+ 				success: false,
+ 				error: {
+-					code: "NOT_FOUND",
+-					message: `Content item not found: ${id}`
++					code: "CONFLICT",
++					message: "Content has been deleted since last read (version conflict)"
+ 				}
+ 			};
+ 			const revCheck = validateRev(body._rev, resolvedItem);
+@@ -4071,9 +4071,9 @@ var EmDashRuntime = class EmDashRuntime {
+ 		return this.withRoomHold({
+ 			collection,
+ 			id
+-		}, options, () => this.trashEntry(collection, id));
++		}, options, () => this.trashEntry(collection, id, options._rev));
+ 	}
+-	async trashEntry(collection, id) {
++	async trashEntry(collection, id, rev) {
+ 		if (this.hooks.hasHooks("content:beforeDelete")) {
+ 			const { allowed } = await this.hooks.runContentBeforeDelete(id, collection);
+ 			if (!allowed) return {
+@@ -4085,7 +4085,7 @@ var EmDashRuntime = class EmDashRuntime {
+ 			};
+ 		}
+ 		const policyRejectionRevision = await this.getScheduledPolicyRejectionRevision(collection, id);
+-		const result = await handleContentDelete(this.db, collection, id);
++		const result = await handleContentDelete(this.db, collection, id, rev);
+ 		if (result.success) {
+ 			await this.clearScheduledPolicyRejection(collection, result.data.id, policyRejectionRevision);
+ 			await this.refreshContentUsageAfterSuccessfulWrite(collection, [result.data.id]);
+diff --git a/dist/hook-result-DTkU62rA.mjs b/dist/hook-result-DTkU62rA.mjs
+index 85d51ea..524fc82 100644
+--- a/dist/hook-result-DTkU62rA.mjs
++++ b/dist/hook-result-DTkU62rA.mjs
+@@ -1525,12 +1525,14 @@ async function handleContentDuplicate(db, collection, id, authorId) {
  /**
  * Delete content item (soft delete - moves to trash)
  */
@@ -19,7 +139,7 @@ index 7c352261..cd7266c8 100644
  			if (deleted) await new EntryLockRepository(trx).releaseEntry(collection, resolvedId);
  			return {
  				id: resolvedId,
-@@ -1514,8 +1516,8 @@ async function handleContentDelete(db, collection, id) {
+@@ -1540,8 +1542,8 @@ async function handleContentDelete(db, collection, id) {
  		if (!result.deleted) return {
  			success: false,
  			error: {
@@ -30,125 +150,11 @@ index 7c352261..cd7266c8 100644
  			}
  		};
  		return {
-diff --git a/dist/astro/routes/api/content/_collection_/_id_.mjs b/dist/astro/routes/api/content/_collection_/_id_.mjs
-index 66a9ab08..694dcb6f 100644
---- a/dist/astro/routes/api/content/_collection_/_id_.mjs
-+++ b/dist/astro/routes/api/content/_collection_/_id_.mjs
-@@ -9,7 +9,7 @@ import { r as mapErrorStatus } from "../../../../../errors-8gJqv-XV.mjs";
- import "../../../../../settings-Dd1uivmQ.mjs";
- import "../../../../../site-settings-DRHfX7bq.mjs";
- import { a as unwrapResult, t as apiError } from "../../../../../error-BCMgPxdn.mjs";
--import { n as parseBody, t as isParseError } from "../../../../../parse-B_b6gZxG.mjs";
-+import { n as parseBody, r as parseOptionalBody, t as isParseError } from "../../../../../parse-B_b6gZxG.mjs";
- import "../../../../../redirects-CyvvZrCJ.mjs";
- import { qt as contentUpdateBody } from "../../../../../entry-lock-CRVmruM0.mjs";
- import "../../../../../media-BR4_t-Wd.mjs";
-@@ -95,7 +95,9 @@ const PUT = async ({ params, request, locals, cache }) => {
- 	if (result.liveContentChanged !== false) await invalidateRouteCache(cache, [collection, resolvedId]);
- 	return unwrapResult(result);
- };
--const DELETE = async ({ params, locals, url, cache }) => {
-+const DELETE = async ({ params, request, locals, url, cache }) => {
-+	const body = await parseOptionalBody(request, contentUpdateBody, {});
-+	if (isParseError(body)) return body;
- 	const { emdash, user } = locals;
- 	const collection = params.collection;
- 	const id = params.id;
-@@ -110,7 +112,7 @@ const DELETE = async ({ params, locals, url, cache }) => {
- 	const resolvedId = typeof deleteItem?.id === "string" ? deleteItem.id : id;
- 	const refusal = await claimEntryLockForWrite(emdash.db, collection, resolvedId, user.id, { override: url.searchParams.get("overrideLock") === "true" });
- 	if (refusal) return apiError(refusal.code, refusal.message, mapErrorStatus(refusal.code), { ...refusal.details });
--	const result = await emdash.handleContentDelete(collection, resolvedId);
-+	const result = await emdash.handleContentDelete(collection, resolvedId, body._rev);
- 	if (!result.success) return unwrapResult(result);
- 	await invalidateRouteCache(cache, [collection, resolvedId]);
- 	return unwrapResult(result);
-@@ -118,4 +120,4 @@ const DELETE = async ({ params, locals, url, cache }) => {
- 
- //#endregion
- export { DELETE, GET, PUT, prerender };
--//# sourceMappingURL=_id_.mjs.map
-\ No newline at end of file
-+//# sourceMappingURL=_id_.mjs.map
-diff --git a/dist/config-sDhZvkLR.d.mts b/dist/config-sDhZvkLR.d.mts
-index ba2483c8..7bfaf449 100644
---- a/dist/config-sDhZvkLR.d.mts
-+++ b/dist/config-sDhZvkLR.d.mts
-@@ -1026,7 +1026,7 @@ declare function handleContentDuplicate(db: Kysely<Database>, collection: string
- /**
-  * Delete content item (soft delete - moves to trash)
-  */
--declare function handleContentDelete(db: Kysely<Database>, collection: string, id: string): Promise<ApiResult<{
-+declare function handleContentDelete(db: Kysely<Database>, collection: string, id: string, rev?: string): Promise<ApiResult<{
-   deleted: true;
-   id: string;
- }>>;
-@@ -3401,7 +3401,7 @@ declare class EmDashRuntime {
-     success: true;
-     data: ContentResponse;
-   }>;
--  handleContentDelete(collection: string, id: string): Promise<{
-+  handleContentDelete(collection: string, id: string, rev?: string): Promise<{
-     success: false;
-     error: {
-       code: string;
-diff --git a/dist/content-BKHUVsE5.mjs b/dist/content-BKHUVsE5.mjs
-index aac38e46..ae2d09d4 100644
---- a/dist/content-BKHUVsE5.mjs
-+++ b/dist/content-BKHUVsE5.mjs
-@@ -1109,14 +1109,15 @@ var ContentRepository = class {
- 	/**
- 	* Delete content (soft delete - moves to trash)
- 	*/
--	async delete(type, id) {
-+	async delete(type, id, expected) {
- 		const tableName = getTableName(type);
- 		const now = (/* @__PURE__ */ new Date()).toISOString();
- 		const changed = ((await sql`
- 			UPDATE ${sql.ref(tableName)}
--			SET deleted_at = ${now}
-+			SET deleted_at = ${now}, version = version + 1, updated_at = ${now}
- 			WHERE id = ${id}
- 			AND deleted_at IS NULL
-+			AND (${expected ? sql`version = ${expected.version} AND updated_at = ${expected.updatedAt}` : sql`1 = 1`})
- 		`.execute(this.db)).numAffectedRows ?? 0n) > 0n;
- 		if (changed) invalidateCollectionCache(type);
- 		return changed;
-diff --git a/dist/emdash-runtime-C8T-pZpS.mjs b/dist/emdash-runtime-C8T-pZpS.mjs
-index 29cbec23..02f77478 100644
---- a/dist/emdash-runtime-C8T-pZpS.mjs
-+++ b/dist/emdash-runtime-C8T-pZpS.mjs
-@@ -2887,6 +2887,7 @@ var EmDashRuntime = class EmDashRuntime {
- 				}
- 				const revisionRepo = new RevisionRepository(this.db);
- 				let existing = await repo.findById(collection, resolvedId);
-+				if (body._rev && !existing) return { success: false, error: { code: "CONFLICT", message: "Content has been deleted since last read (version conflict)" } };
- 				if (body._rev && existing) {
- 					const revCheck = validateRev(body._rev, existing);
- 					if (!revCheck.valid) return {
-@@ -3014,7 +3015,7 @@ var EmDashRuntime = class EmDashRuntime {
- 		};
- 		return hydrated;
- 	}
--	async handleContentDelete(collection, id) {
-+	async handleContentDelete(collection, id, rev) {
- 		if (this.hooks.hasHooks("content:beforeDelete")) {
- 			const { allowed } = await this.hooks.runContentBeforeDelete(id, collection);
- 			if (!allowed) return {
-@@ -3026,7 +3027,7 @@ var EmDashRuntime = class EmDashRuntime {
- 			};
- 		}
- 		const policyRejectionRevision = await this.getScheduledPolicyRejectionRevision(collection, id);
--		const result = await handleContentDelete(this.db, collection, id);
-+		const result = await handleContentDelete(this.db, collection, id, rev);
- 		if (result.success) {
- 			await this.clearScheduledPolicyRejection(collection, result.data.id, policyRejectionRevision);
- 			await this.refreshContentUsageAfterSuccessfulWrite(collection, [result.data.id]);
-diff --git a/dist/storage-query-BFp06Y0s.d.mts b/dist/storage-query-BFp06Y0s.d.mts
-index 7d4b5c49..2283c910 100644
---- a/dist/storage-query-BFp06Y0s.d.mts
-+++ b/dist/storage-query-BFp06Y0s.d.mts
-@@ -198,7 +198,7 @@ declare class ContentRepository {
+diff --git a/dist/storage-query-DZ-EKsSs.d.mts b/dist/storage-query-DZ-EKsSs.d.mts
+index 962dcb2..2192a5c 100644
+--- a/dist/storage-query-DZ-EKsSs.d.mts
++++ b/dist/storage-query-DZ-EKsSs.d.mts
+@@ -307,7 +307,7 @@ declare class ContentRepository {
    /**
     * Delete content (soft delete - moves to trash)
     */
@@ -158,10 +164,10 @@ index 7d4b5c49..2283c910 100644
     * Restore content from trash
     *
 diff --git a/src/api/handlers/content.ts b/src/api/handlers/content.ts
-index 76b883e9..f62ab8f0 100644
+index 4275d1c..1de5c78 100644
 --- a/src/api/handlers/content.ts
 +++ b/src/api/handlers/content.ts
-@@ -1989,12 +1989,15 @@ export async function handleContentDelete(
+@@ -2100,12 +2100,15 @@ export async function handleContentDelete(
  	db: Kysely<Database>,
  	collection: string,
  	id: string,
@@ -178,7 +184,7 @@ index 76b883e9..f62ab8f0 100644
  			if (deleted) {
  				await new EntryLockRepository(trx).releaseEntry(collection, resolvedId);
  			}
-@@ -2005,8 +2008,8 @@ export async function handleContentDelete(
+@@ -2116,8 +2119,8 @@ export async function handleContentDelete(
  			return {
  				success: false,
  				error: {
@@ -190,19 +196,19 @@ index 76b883e9..f62ab8f0 100644
  			};
  		}
 diff --git a/src/astro/routes/api/content/[collection]/[id].ts b/src/astro/routes/api/content/[collection]/[id].ts
-index 2916b922..de4c76c7 100644
+index 400d065..0b48690 100644
 --- a/src/astro/routes/api/content/[collection]/[id].ts
 +++ b/src/astro/routes/api/content/[collection]/[id].ts
-@@ -17,7 +17,7 @@ import {
- } from "#api/authorize.js";
- import { apiError, mapErrorStatus, unwrapResult } from "#api/error.js";
+@@ -13,7 +13,7 @@ import { requireOwnerPerm, requirePerm, toPublishedView } from "#api/authorize.j
+ import { saveContent } from "#api/content-save.js";
+ import { apiError, apiSuccess, mapErrorStatus, unwrapResult } from "#api/error.js";
  import { claimEntryLockForWrite } from "#api/handlers/entry-lock.js";
 -import { parseBody, isParseError } from "#api/parse.js";
 +import { parseBody, parseOptionalBody, isParseError } from "#api/parse.js";
  import { contentUpdateBody } from "#api/schemas.js";
  import { invalidateRouteCache } from "#cache/route-cache.js";
  
-@@ -162,7 +162,9 @@ export const PUT: APIRoute = async ({ params, request, locals, cache }) => {
+@@ -147,7 +147,9 @@ export const PUT: APIRoute = async ({ params, request, locals, cache }) => {
  	return unwrapResult(result);
  };
  
@@ -213,20 +219,19 @@ index 2916b922..de4c76c7 100644
  	const { emdash, user } = locals;
  	const collection = params.collection!;
  	const id = params.id!;
-@@ -211,7 +213,7 @@ export const DELETE: APIRoute = async ({ params, locals, url, cache }) => {
- 		});
+@@ -194,6 +196,7 @@ export const DELETE: APIRoute = async ({ params, locals, url, cache }) => {
  	}
  
--	const result = await emdash.handleContentDelete(collection, resolvedId);
-+	const result = await emdash.handleContentDelete(collection, resolvedId, body._rev);
- 
- 	if (!result.success) return unwrapResult(result);
+ 	const result = await emdash.handleContentDelete(collection, resolvedId, {
++		_rev: body._rev,
+ 		actor: { id: user!.id, role: user!.role },
+ 	});
  
 diff --git a/src/database/repositories/content.ts b/src/database/repositories/content.ts
-index e9f01322..17621684 100644
+index 0815e0a..ff2f132 100644
 --- a/src/database/repositories/content.ts
 +++ b/src/database/repositories/content.ts
-@@ -1683,15 +1683,16 @@ export class ContentRepository {
+@@ -1835,15 +1835,16 @@ export class ContentRepository {
  	/**
  	 * Delete content (soft delete - moves to trash)
  	 */
@@ -246,27 +251,34 @@ index e9f01322..17621684 100644
  
  		const changed = (result.numAffectedRows ?? 0n) > 0n;
 diff --git a/src/emdash-runtime.ts b/src/emdash-runtime.ts
-index cf17707a..bb957e10 100644
+index 3da5bb8..b3fc286 100644
 --- a/src/emdash-runtime.ts
 +++ b/src/emdash-runtime.ts
-@@ -3898,6 +3898,7 @@ export class EmDashRuntime {
- 
- 				const revisionRepo = new RevisionRepository(this.db);
- 				let existing = await repo.findById(collection, resolvedId);
-+				if (body._rev && !existing) return { success: false as const, error: { code: "CONFLICT", message: "Content has been deleted since last read (version conflict)" } };
- 				if (body._rev && existing) {
- 					const revCheck = validateRev(body._rev, existing);
- 					if (!revCheck.valid) {
-@@ -4119,7 +4120,7 @@ export class EmDashRuntime {
+@@ -4814,7 +4814,7 @@ export class EmDashRuntime {
+ 			if (!resolvedItem) {
+ 				return {
+ 					success: false as const,
+-					error: { code: "NOT_FOUND", message: `Content item not found: ${id}` },
++					error: { code: "CONFLICT", message: "Content has been deleted since last read (version conflict)" },
+ 				};
+ 			}
+ 			const revCheck = validateRev(body._rev, resolvedItem);
+@@ -5348,11 +5348,11 @@ export class EmDashRuntime {
  		return hydrated;
  	}
  
--	async handleContentDelete(collection: string, id: string) {
-+	async handleContentDelete(collection: string, id: string, rev?: string) {
+-	async handleContentDelete(collection: string, id: string, options: { actor?: ActorInfo } = {}) {
+-		return this.withRoomHold({ collection, id }, options, () => this.trashEntry(collection, id));
++	async handleContentDelete(collection: string, id: string, options: { actor?: ActorInfo; _rev?: string } = {}) {
++		return this.withRoomHold({ collection, id }, options, () => this.trashEntry(collection, id, options._rev));
+ 	}
+ 
+-	private async trashEntry(collection: string, id: string) {
++	private async trashEntry(collection: string, id: string, rev?: string) {
  		// Run beforeDelete hooks (trusted plugins)
  		if (this.hooks.hasHooks("content:beforeDelete")) {
  			const { allowed } = await this.hooks.runContentBeforeDelete(id, collection);
-@@ -4137,7 +4138,7 @@ export class EmDashRuntime {
+@@ -5370,7 +5370,7 @@ export class EmDashRuntime {
  		const policyRejectionRevision = await this.getScheduledPolicyRejectionRevision(collection, id);
  
  		// Delete the content

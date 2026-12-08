@@ -1,6 +1,6 @@
 import TracklistFields from './TracklistFields';
 import LineupFields, { type LineupEntry } from './LineupFields';
-import BandcampField from './BandcampField';
+import BandcampField, { type BandcampWait } from './BandcampField';
 import CountryPicker from './CountryPicker';
 import { draftDistroTracklist } from './collection-cards';
 import { artistLinkNames, genreSuggestions } from '@blackbox/content-model';
@@ -53,7 +53,7 @@ import { NativeSelect } from '../ui/native-select';
 import { ContentGalleryUploader, ContentImagePicker } from './MediaLibrary';
 import { contentFieldErrors, youtubeVideoId, type ContentValidation } from '../publication/content-validation';
 import CatalogNumberField from './CatalogNumberField';
-import EditorCards from './EditorCards';
+import EditorCards, { type RecordSections } from './EditorCards';
 import PriceList from './PriceList';
 import { showCardSummaries, showCards, type ShowCardId } from './show-cards';
 import {
@@ -142,6 +142,7 @@ export default function ContentFields({
   validation,
   validationAttempt,
   onAddUpcomingRelease,
+  record,
 }: {
   collection: ContentSection;
   data: ContentData;
@@ -158,11 +159,13 @@ export default function ContentFields({
     images: Array<{ image: { id: string }; image_alt: string }>;
   }) => void;
   onUploadPendingChange?: (pending: boolean) => void;
-  onBandcampPendingChange?: (pending: boolean) => void;
+  onBandcampPendingChange?: (pending: BandcampWait) => void;
   disabled?: boolean;
   validation: ContentValidation;
   validationAttempt: number;
   onAddUpcomingRelease?: (() => Promise<void>) | undefined;
+  /** Releases and Distro render as the record page's section rows. */
+  record?: RecordSections | undefined;
 }) {
   const [touched, setTouched] = useState<Set<string>>(() => new Set());
   // Cards read artist names for summaries, and earlier records for the choices used before.
@@ -175,6 +178,9 @@ export default function ContentFields({
   const newsRecords = useCollectionRecords(base, collection === 'news' ? 'news' : null);
   const distroRecords = useCollectionRecords(base, collection === 'distro' ? 'distro' : null);
   const artistNames = new Map(artistRecords.map((record) => [record.id, String(record.data.title ?? record.slug)]));
+  const artistName = collection === 'releases' ? (artistNames.get(String(data.artist ?? '')) ?? '') : '';
+  const reportArtist = record?.onArtist;
+  useEffect(() => reportArtist?.(artistName), [reportArtist, artistName]);
   function touch(path: string) {
     setTouched((current) => (current.has(path) ? current : new Set(current).add(path)));
   }
@@ -829,7 +835,7 @@ export default function ContentFields({
               onChange={edit('release_stage')}
             />
             <FieldDescription>
-              Upcoming means the music is not out yet. Physical copies are managed in Selling.
+              Upcoming means the music is not out yet. Set the price here and copies in Stock.
             </FieldDescription>
           </Field>
           <DateField
@@ -996,13 +1002,14 @@ export default function ContentFields({
         />
       ),
     };
-    const summaries = releaseCardSummaries(data, artistNames);
+    const summaries = releaseCardSummaries(data);
     return (
       <EditorCards
-        name={`release-${recordId ?? 'new'}`}
+        name={`release-${recordId || 'new'}`}
         data={data}
         validation={validation}
         cards={releaseCards.map((card) => ({ ...card, summary: summaries[card.id], content: bodies[card.id] }))}
+        record={record}
       />
     );
   }
@@ -1309,10 +1316,11 @@ export default function ContentFields({
     const summaries = distroCardSummaries(data);
     return (
       <EditorCards
-        name={`distro-${recordId ?? 'new'}`}
+        name={`distro-${recordId || 'new'}`}
         data={data}
         validation={validation}
         cards={distroCards.map((card) => ({ ...card, summary: summaries[card.id], content: bodies[card.id] }))}
+        record={record}
       />
     );
   }

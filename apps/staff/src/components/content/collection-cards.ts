@@ -17,7 +17,7 @@ export type ReleaseCardId =
 export const releaseCards: CardConfig<ReleaseCardId> = [
   { id: 'basics', title: 'Basics', paths: ['title', 'artist', 'catalog_number', 'release_stage', 'release_date'] },
   { id: 'artwork', title: 'Artwork & photos', paths: ['cover_image', 'cover_image_alt', 'gallery'] },
-  { id: 'formats', title: 'Formats', paths: ['formats', 'product_condition'] },
+  { id: 'text', title: 'Text', paths: ['summary', 'body'] },
   {
     id: 'listening',
     title: 'Listening',
@@ -25,7 +25,7 @@ export const releaseCards: CardConfig<ReleaseCardId> = [
   },
   { id: 'tracklist', title: 'Tracklist', paths: ['tracklist'] },
   { id: 'credits', title: 'Credits', paths: ['credits'] },
-  { id: 'text', title: 'Text', paths: ['summary', 'body'] },
+  { id: 'formats', title: 'Formats & selling', paths: ['formats', 'product_condition'] },
   { id: 'home', title: 'Home & ordering', paths: ['show_on_home', 'releases_priority'] },
   { id: 'safety', title: 'Product safety', paths: ['product_safety'] },
 ];
@@ -35,9 +35,9 @@ export type DistroCardId = 'basics' | 'image' | 'listening' | 'tracklist' | 'tex
 export const distroCards: CardConfig<DistroCardId> = [
   { id: 'basics', title: 'Basics', paths: ['title', 'artist_or_label', 'format', 'product_condition'] },
   { id: 'image', title: 'Image & photos', paths: ['image', 'image_alt', 'gallery'] },
+  { id: 'text', title: 'Text', paths: ['summary', 'summary_rich'] },
   { id: 'listening', title: 'Listening', paths: ['bandcamp_embed_url', 'tidal_url'] },
   { id: 'tracklist', title: 'Tracklist', paths: ['tracklist'] },
-  { id: 'text', title: 'Text', paths: ['summary'] },
   { id: 'display', title: 'Display', paths: ['eyebrow', 'format_override', 'release_date', 'order'] },
   { id: 'safety', title: 'Product safety', paths: ['product_safety'] },
 ];
@@ -103,10 +103,7 @@ function textSummary(data: ContentData) {
 }
 
 /** One plain-language line per Release card, read from the stored values. */
-export function releaseCardSummaries(
-  data: ContentData,
-  artistNames: ReadonlyMap<string, string> = new Map(),
-): Record<ReleaseCardId, string> {
+export function releaseCardSummaries(data: ContentData): Record<ReleaseCardId, string> {
   const date = parseIsoDate(data.release_date);
   const upcoming = data.release_stage === 'upcoming';
   const formats = list(data.formats).map(text).filter(Boolean);
@@ -122,17 +119,14 @@ export function releaseCardSummaries(
   const tracks = trackCount(data.tracklist);
   const credits = list(data.credits).length;
   const priority = typeof data.releases_priority === 'number' ? data.releases_priority : null;
-  const artist = artistNames.get(text(data.artist));
   return {
+    // Title, artist and catalog number are in the title line above, so Basics adds only the date.
     basics: text(data.title)
-      ? [
-          text(data.title),
-          artist,
-          text(data.catalog_number),
-          upcoming ? 'Upcoming' : date ? formatDayDate(date) : 'release date missing',
-        ]
-          .filter(Boolean)
-          .join(' · ')
+      ? upcoming
+        ? 'Upcoming'
+        : date
+          ? formatDayDate(date)
+          : 'Release date missing'
       : 'Title missing',
     artwork: imageSummary(data.cover_image, data.cover_image_alt, list(data.gallery).length).replace('Image', 'Cover'),
     formats: formats.length ? [formats.join(', '), condition].filter(Boolean).join(' · ') : 'No formats yet',
@@ -155,9 +149,8 @@ export function distroCardSummaries(data: ContentData): Record<DistroCardId, str
   const condition = data.product_condition === 'used' ? 'used' : data.product_condition === 'new' ? 'new' : '';
   const date = parseIsoDate(data.release_date);
   return {
-    basics: text(data.title)
-      ? [text(data.title), text(data.artist_or_label), text(data.format), condition].filter(Boolean).join(' · ')
-      : 'Title missing',
+    // Title, artist or label and format are in the title line above, so Basics adds only the condition.
+    basics: text(data.title) ? (condition === 'used' ? 'Used' : condition === 'new' ? 'New' : '') : 'Title missing',
     image: imageSummary(data.image, data.image_alt, list(data.gallery).length),
     listening:
       [text(data.bandcamp_embed_url) ? 'Bandcamp' : '', text(data.tidal_url) ? 'Tidal' : '']

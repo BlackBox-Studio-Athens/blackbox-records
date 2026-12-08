@@ -19,6 +19,13 @@ async function order() {
   return id;
 }
 
+async function dispatchMarker(orderId: string) {
+  return db
+    .prepare('SELECT "dispatchShipped" FROM "CheckoutOrder" WHERE "id" = ?')
+    .bind(orderId)
+    .first('dispatchShipped');
+}
+
 describe('D1 order dispatch persistence', () => {
   it('saves parcel facts atomically, preserves them on undo and replaces them on re-mark', async () => {
     const orderId = await order();
@@ -50,6 +57,7 @@ describe('D1 order dispatch persistence', () => {
     const orderId = await order();
     const mark = { orderId, shipped: true, expectedShipped: false, operatorEmail: 'a@example.com', at };
     expect(await repo.set(mark)).toBe('updated');
+    expect(await dispatchMarker(orderId)).toBe(1);
     const queued = await db.prepare('SELECT * FROM "PaidOrderDelivery" WHERE "orderId" = ?').bind(orderId).all();
     expect(queued.results).toEqual([
       expect.objectContaining({ kind: 'shopper_shipping', status: 'pending', attemptCount: 0 }),
@@ -70,6 +78,7 @@ describe('D1 order dispatch persistence', () => {
     const undoAt = new Date('2026-10-13T11:00:00.000Z');
     const undo = { orderId, shipped: false, expectedShipped: true, operatorEmail: 'b@example.com', at: undoAt };
     expect(await repo.set(undo)).toBe('updated');
+    expect(await dispatchMarker(orderId)).toBe(0);
     expect(await repo.set(undo)).toBe('conflict');
     expect(await repo.listByOrderIds([orderId])).toEqual([
       {
@@ -86,6 +95,15 @@ describe('D1 order dispatch persistence', () => {
     expect(
       (await db.prepare('SELECT * FROM "PaidOrderDelivery" WHERE "orderId" = ?').bind(orderId).all()).results,
     ).toEqual(queued.results);
+    expect(await dispatchMarker(orderId)).toBe(1);
+    await db
+      .prepare('INSERT OR REPLACE INTO "OrderDispatch" ("orderId", "updatedAt", "updatedBy") VALUES (?, ?, ?)')
+      .bind(orderId, at.toISOString(), mark.operatorEmail)
+      .run();
+    expect(await dispatchMarker(orderId)).toBe(0);
+    expect(await repo.set(mark)).toBe('updated');
+    await db.prepare('DELETE FROM "OrderDispatch" WHERE "orderId" = ?').bind(orderId).run();
+    expect(await dispatchMarker(orderId)).toBe(0);
   });
 
   it('queues only one email when two operators mark concurrently', async () => {

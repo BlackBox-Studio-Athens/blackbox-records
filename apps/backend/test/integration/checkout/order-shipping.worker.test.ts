@@ -39,7 +39,8 @@ const retryAt = new Date(at.getTime() + 15 * 60 * 1000);
 describe('shipping email from the dispatch service', () => {
   it('never sends or queues after an explicit skip, scheduled recovery, response retry or undo/re-mark', async () => {
     const { id, checkoutSessionId } = await seedOrder();
-    const before = await env.COMMERCE_DB.prepare('SELECT * FROM "CheckoutOrder" WHERE "id" = ?').bind(id).first();
+    const orderRow = env.COMMERCE_DB.prepare('SELECT * FROM "CheckoutOrder" WHERE "id" = ?').bind(id);
+    const before = await orderRow.first();
     const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ id: 'must_not_send' }));
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const services = createInternalOrderServices(bindings);
@@ -51,6 +52,7 @@ describe('shipping email from the dispatch service', () => {
       expect(await services.setDispatch(checkoutSessionId, mark(true))).toEqual({ kind: 'conflict' });
       await runPaidOrderDeliverySchedule(bindings, retryAt);
       await services.setDispatch(checkoutSessionId, mark(false));
+      expect(await orderRow.first('dispatchShipped')).toBe(0);
       await services.setDispatch(checkoutSessionId, { ...mark(true), sendShippingEmail: true });
       await runPaidOrderDeliverySchedule(bindings, retryAt);
       expect(await services.readCheckoutOrder(checkoutSessionId)).toMatchObject({
@@ -58,9 +60,7 @@ describe('shipping email from the dispatch service', () => {
         deliveries: [],
       });
       expect(send).not.toHaveBeenCalled();
-      expect(await env.COMMERCE_DB.prepare('SELECT * FROM "CheckoutOrder" WHERE "id" = ?').bind(id).first()).toEqual(
-        before,
-      );
+      expect(await orderRow.first()).toEqual({ ...before, dispatchShipped: 1 });
     } finally {
       await services.disconnect();
     }
@@ -68,7 +68,8 @@ describe('shipping email from the dispatch service', () => {
 
   it('sends once after a mark, including response retries and undo/re-mark, without changing paid facts', async () => {
     const { id, checkoutSessionId } = await seedOrder();
-    const before = await env.COMMERCE_DB.prepare('SELECT * FROM "CheckoutOrder" WHERE "id" = ?').bind(id).first();
+    const orderRow = env.COMMERCE_DB.prepare('SELECT * FROM "CheckoutOrder" WHERE "id" = ?').bind(id);
+    const before = await orderRow.first();
     const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ id: 'shipping_message' }));
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const services = createInternalOrderServices(bindings);
@@ -87,11 +88,10 @@ describe('shipping email from the dispatch service', () => {
       expect(message.subject).toMatch(/^Your order has been shipped · /);
       expect(await services.setDispatch(checkoutSessionId, mark(true))).toEqual({ kind: 'conflict' });
       expect(await services.setDispatch(checkoutSessionId, mark(false))).toMatchObject({ kind: 'updated' });
+      expect(await orderRow.first('dispatchShipped')).toBe(0);
       expect(await services.setDispatch(checkoutSessionId, mark(true))).toMatchObject({ kind: 'updated' });
       expect(send).toHaveBeenCalledTimes(1);
-      expect(await env.COMMERCE_DB.prepare('SELECT * FROM "CheckoutOrder" WHERE "id" = ?').bind(id).first()).toEqual(
-        before,
-      );
+      expect(await orderRow.first()).toEqual({ ...before, dispatchShipped: 1 });
     } finally {
       await services.disconnect();
     }

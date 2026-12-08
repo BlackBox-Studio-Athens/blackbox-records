@@ -4,6 +4,67 @@ import { z } from 'zod';
 import { snapshotStoreItemSchema } from '@blackbox/content-model';
 import { cmsNestedProblemResponse } from '../platform/interfaces/http/responses';
 
+export const staffItemOperationLimit = 20;
+
+export async function readRecentlyCompletedStaffItemPublications(db: D1Database, limit: number) {
+  const { results } = await db
+    .prepare(
+      `WITH recent AS MATERIALIZED (
+        SELECT id, results, variantId, updatedAt FROM CatalogOperation INDEXED BY CatalogOperation_staff_recent_item_checks_idx
+        WHERE kind = 'item_publish' AND status = 'completed' ORDER BY updatedAt DESC, id DESC LIMIT ?
+      )
+      SELECT recent.updatedAt AS finishedAt, option.sourceKind,
+        json_extract(recent.results, '$.publicationId') AS publicationId,
+        json_extract(recent.results, '$.publishedRevisionId') AS publishedRevisionId,
+        json_extract(recent.results, '$.cmsSourceId') AS entryId,
+        json_extract(recent.results, '$.productProjection.name') AS title
+      FROM recent LEFT JOIN StoreItemOption option ON recent.variantId = option.variantId
+      ORDER BY recent.updatedAt DESC, recent.id DESC`,
+    )
+    .bind(limit)
+    .all<{
+      finishedAt: string;
+      sourceKind: 'release' | 'distro' | null;
+      publicationId: string | null;
+      publishedRevisionId: string | null;
+      entryId: string | null;
+      title: string | null;
+    }>();
+  return results;
+}
+
+export async function readUnresolvedStaffItemPublications(db: D1Database) {
+  const { results } = await db
+    .prepare(
+      `WITH candidates AS MATERIALIZED (
+        SELECT kind, status, variantId, results FROM CatalogOperation
+        WHERE status <> 'completed' ORDER BY variantId LIMIT ?
+      )
+      SELECT candidates.kind, candidates.status, candidates.variantId,
+        json_extract(candidates.results, '$.publicationId') AS publicationId,
+        json_extract(candidates.results, '$.publishedRevisionId') AS publishedRevisionId,
+        option.cmsSourceId, option.sourceId, option.sourceKind
+      FROM candidates LEFT JOIN StoreItemOption option
+        ON candidates.kind = 'item_publish' AND candidates.variantId = option.variantId
+      ORDER BY candidates.variantId`,
+    )
+    .bind(staffItemOperationLimit + 1)
+    .all<{
+      kind: string;
+      status: 'pending' | 'needs_review';
+      variantId: string;
+      publicationId: string | null;
+      publishedRevisionId: string | null;
+      cmsSourceId: string | null;
+      sourceId: string | null;
+      sourceKind: 'release' | 'distro' | null;
+    }>();
+  return {
+    partial: results.length > staffItemOperationLimit,
+    items: results.slice(0, staffItemOperationLimit).filter((row) => row.kind === 'item_publish'),
+  };
+}
+
 export async function readPublicationCatalog(db: D1Database) {
   const rows = await db
     .prepare('SELECT sourceKind, sourceId, storeItemSlug, variantId FROM StoreItemOption ORDER BY variantId LIMIT 1001')

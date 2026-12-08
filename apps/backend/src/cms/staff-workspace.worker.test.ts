@@ -1,223 +1,123 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
-import { ContentRepository } from 'emdash';
+import { createRequestScopedDb } from '@emdash-cms/cloudflare/db/d1';
+import { ContentRepository, OptionsRepository, RevisionRepository, SchemaRegistry } from 'emdash';
+import { runMigrations } from 'emdash/db';
 import { DISTRO_GROUP_VALUES, sourceCollectionNames } from '@blackbox/content-model';
 import type { EmDashRuntime } from 'emdash/middleware';
 import { readStaffWorkspace, type StaffSnapshotCache } from './staff-workspace';
 import { activatePublication, currentPublicationKey } from './published-storage';
-import { completeSnapshot } from './snapshot-storage';
+import { completeSnapshot, storeSnapshotMedia } from './snapshot-storage';
+import { createPrismaClient } from '../infrastructure/persistence/prisma/index';
+import { readStaffPublicationChecks, readStaffRecentlyDone } from './staff-publication-checks';
+import { writeStaffLinkOrder } from './staff-link-order';
 
 beforeAll(() => applyD1Migrations(env.TEST_CMS_DB, env.TEST_CMS_MIGRATIONS));
 afterEach(() => vi.restoreAllMocks());
-test.each(['', '&q=SIDUS'])(
-  'new release listing and band search use saved native artist references (%s)',
-  async (search) => {
-    await env.TEST_SNAPSHOTS.delete(currentPublicationKey('local'));
-    const item = {
-      id: 'release',
-      slug: 'lotus',
-      data: { title: 'List title', artist: '' },
-      draftRevisionId: 'draft',
-      liveRevisionId: null,
-    };
-    vi.spyOn(ContentRepository.prototype, 'findById').mockResolvedValue({ locale: 'en' } as never);
-    vi.spyOn(ContentRepository.prototype, 'findTranslations').mockResolvedValue([
-      { id: 'sidus', locale: 'en' },
-    ] as never);
-    const runtime = {
-      db: {},
-      handleContentList: vi.fn(async (collection: string) => ({
-        success: true,
-        data: { items: collection === 'releases' ? [item] : [{ id: 'sidus', data: { title: 'Sidus' } }] },
-      })),
-      handleContentGet: vi.fn(async () => ({
-        success: true,
-        data: { item: { id: 'sidus', data: { title: 'Sidus' } } },
-      })),
-      handleRevisionGet: vi.fn(async () => ({
-        success: true,
-        data: {
-          item: {
-            collection: 'releases',
-            entryId: 'release',
-            data: {
-              title: 'Draft title',
-              artist: '',
-              _references: { artist: ['sidus-group'] },
-            },
-          },
-        },
-      })),
-    } as unknown as EmDashRuntime;
-    const response = await readStaffWorkspace(new Request(`https://staff.invalid/?collection=releases${search}`), {
-      runtime,
-      db: env.TEST_CMS_DB,
-      commerce: env.COMMERCE_DB,
-      readOpenPreorders: async () => [],
-      bucket: env.TEST_SNAPSHOTS,
-      environment: 'local',
-    });
-    const result = (await response.json()) as {
-      data: { items: { data: { title: string; artist: string }; artistTitle: string }[] };
-    };
-    expect(result.data.items[0].data).toEqual({ title: 'Draft title', artist: 'sidus' });
-    expect(result.data.items[0].artistTitle).toBe('Sidus');
-  },
-);
-test('published navigation lists its saved draft order', async () => {
-  await env.TEST_SNAPSHOTS.delete(currentPublicationKey('local'));
-  const item = {
-    id: 'news',
-    slug: 'news',
-    data: { title: 'News', order: 6 },
-    draftRevisionId: 'draft',
-    liveRevisionId: 'live',
-  };
-  const runtime = {
-    handleContentList: vi.fn(async () => ({ success: true, data: { items: [item] } })),
-    handleRevisionGet: vi.fn(async () => ({
-      success: true,
-      data: { item: { collection: 'navigation', entryId: 'news', data: { title: 'News', order: 5 } } },
-    })),
-  } as unknown as EmDashRuntime;
-  const response = await readStaffWorkspace(new Request('https://staff.invalid/?collection=navigation'), {
-    runtime,
-    db: env.TEST_CMS_DB,
-    commerce: env.COMMERCE_DB,
-    readOpenPreorders: async () => [],
-    bucket: env.TEST_SNAPSHOTS,
-    environment: 'local',
-  });
-  const result = (await response.json()) as { data: { items: { data: { order: number } }[] } };
-  expect(result.data.items[0].data.order).toBe(5);
-});
-test('catalog forwards native filters, ordering and opaque cursors without truncating editorial entries', async () => {
-  await env.TEST_SNAPSHOTS.delete(currentPublicationKey('local'));
-  const entries = Array.from({ length: 251 }, (_, index) => ({
-    id: `paging-${index}`,
-    slug: `paging-${index}`,
-    data: {
-      title: `Title ${Math.floor(index / 3)}`,
-      ...(index % 2
-        ? { format: DISTRO_GROUP_VALUES[index % DISTRO_GROUP_VALUES.length] }
-        : { group: DISTRO_GROUP_VALUES[index % DISTRO_GROUP_VALUES.length] }),
-    },
-    updatedAt: '2026-09-22T00:00:00Z',
-  }));
-  // Native pages contain both legacy and typed forms, in their original order.
-  const list = vi.fn().mockImplementation(async (_section, options) => {
-    const offset = options.cursor ? Number(/^opaque\/(\d+)$/.exec(options.cursor)?.[1]) : 0;
-    const next = offset + options.limit;
-    return {
-      success: true,
-      data: { items: entries.slice(offset, next), nextCursor: next < entries.length ? `opaque/${next}` : undefined },
-    };
-  });
+test('the release list and band search use the selected native Artist revision', async () => {
+  const { runtime, scoped } = await nativeWorkspace();
+  const db = env.TEST_CMS_DB;
   const deps = {
-    runtime: { handleContentList: list } as unknown as EmDashRuntime,
-    db: env.TEST_CMS_DB,
+    runtime,
+    db,
     commerce: env.COMMERCE_DB,
-    readOpenPreorders: async () => [],
     bucket: env.TEST_SNAPSHOTS,
     environment: 'local' as const,
+    readOpenPreorders: async () => [],
   };
-  for (const sort of ['title', 'updated']) {
-    for (const area of ['all', 'distro', 'merch']) {
-      for (const format of ['', ...DISTRO_GROUP_VALUES]) {
-        const groups = DISTRO_GROUP_VALUES.filter(
-          (group) => (!format || group === format) && (area === 'all' || (area === 'merch') === (group === 'Clothes')),
-        );
-        const matching = entries.filter((item) =>
-          groups.includes(('group' in item.data ? item.data.group : item.data.format)!),
-        );
-        const seen: string[] = [];
-        let cursor: string | undefined;
-        do {
-          const params = new URLSearchParams({ collection: 'distro', q: 'Title', area, sort, limit: '25' });
-          if (format) params.set('format', format);
-          if (cursor) params.set('cursor', cursor);
-          const response = await readStaffWorkspace(new Request(`https://staff.invalid/?${params}`), deps);
-          const page = (await response.json()) as {
-            data: { items: { id: string; selling: unknown }[]; nextCursor?: string };
-          };
-          expect(response.status).toBe(200);
-          if (groups.length) {
-            expect(list).toHaveBeenLastCalledWith(
-              'distro',
-              expect.objectContaining({
-                q: undefined,
-                orderBy: sort === 'title' ? 'title' : 'updatedAt',
-                order: sort === 'title' ? 'asc' : 'desc',
-              }),
-            );
-          }
-          expect(page.data.items.every((item) => item.selling === null)).toBe(true);
-          seen.push(...page.data.items.map((item) => item.id));
-          cursor = page.data.nextCursor;
-        } while (cursor);
-        expect(seen).toEqual(matching.map((item) => item.id));
-        expect(new Set(seen).size).toBe(seen.length);
-      }
+  await db.batch([
+    db.prepare(`INSERT INTO revisions (id, collection, entry_id, data)
+      VALUES ('release-draft', 'releases', 'release', '{"title":"Draft title","_references":{"artist":["sidus-group"]}}')`),
+    db.prepare(`INSERT INTO ec_releases (id, slug, title, locale, draft_revision_id)
+      VALUES ('release', 'lotus', 'List title', 'en', 'release-draft')`),
+    db.prepare(`INSERT INTO ec_artists (id, slug, title, translation_group, locale)
+      VALUES ('sidus', 'sidus', 'Sidus', 'sidus-group', 'en')`),
+  ]);
+  try {
+    for (const search of ['', '&q=SIDUS']) {
+      const response = await readStaffWorkspace(
+        new Request(`https://staff.invalid/?collection=releases${search}`),
+        deps,
+      );
+      expect(await response.json()).toMatchObject({
+        data: { total: 1, items: [{ data: { title: 'Draft title', artist: 'sidus' }, artistTitle: 'Sidus' }] },
+      });
     }
+  } finally {
+    await db.batch([
+      db.prepare("DELETE FROM ec_releases WHERE id = 'release'"),
+      db.prepare("DELETE FROM ec_artists WHERE id = 'sidus'"),
+      db.prepare("DELETE FROM revisions WHERE id = 'release-draft'"),
+    ]);
+    await scoped.db.destroy();
   }
 });
-test('distro band search preserves native continuation through empty pages and title matches', async () => {
-  await env.TEST_SNAPSHOTS.delete(currentPublicationKey('local'));
-  const list = vi
-    .fn()
-    .mockResolvedValueOnce({
-      success: true,
-      data: { items: [{ id: 'other', data: { title: 'Other' } }], nextCursor: 'next-page' },
-    })
-    .mockResolvedValueOnce({
-      success: true,
-      data: {
-        items: [
-          { id: 'split', data: { title: 'Crawl', artist_or_label: 'Zebu / Dead Elephant' } },
-          { id: 'title', data: { title: 'Zebu live', artist_or_label: 'Other' } },
-        ],
-      },
-    });
+
+test('distro filters search and page through saved formats before selecting rows', async () => {
+  const { runtime, scoped } = await nativeWorkspace();
+  const db = env.TEST_CMS_DB;
   const deps = {
-    runtime: { handleContentList: list } as unknown as EmDashRuntime,
-    db: env.TEST_CMS_DB,
+    runtime,
+    db,
     commerce: env.COMMERCE_DB,
-    readOpenPreorders: async () => [],
     bucket: env.TEST_SNAPSHOTS,
     environment: 'local' as const,
+    readOpenPreorders: async () => [],
   };
-  const first = await readStaffWorkspace(new Request('https://staff.invalid/?collection=distro&q=ZEBU'), deps);
-  expect(await first.json()).toMatchObject({ data: { items: [], nextCursor: 'next-page' } });
-  const second = await readStaffWorkspace(
-    new Request('https://staff.invalid/?collection=distro&q=ZEBU&cursor=next-page'),
-    deps,
-  );
-  expect(await second.json()).toMatchObject({ data: { items: [{ id: 'split' }, { id: 'title' }] } });
-  expect(list).toHaveBeenCalledTimes(2);
-  expect(list).toHaveBeenLastCalledWith(
-    'distro',
-    expect.objectContaining({ q: undefined, cursor: 'next-page', limit: 25 }),
-  );
+  const group = DISTRO_GROUP_VALUES.find((value) => value !== 'Clothes')!;
+  const entries = [
+    { id: 'legacy', title: 'Alpha', artist: 'Zebu', group, format: null, override: null },
+    { id: 'typed', title: 'Omega', artist: 'Zebu', group: 'Clothes', format: group, override: 'yes' },
+    { id: 'merch', title: 'Zebu', artist: null, group: 'Clothes', format: null, override: null },
+    { id: 'miss', title: 'Other', artist: null, group, format: null, override: null },
+  ];
+  try {
+    await db.batch(
+      entries.map((item) =>
+        db
+          .prepare(
+            `INSERT INTO ec_distro (id, slug, title, artist_or_label, "group", format, format_override) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(item.id, item.id, item.title, item.artist, item.group, item.format, item.override),
+      ),
+    );
+    const params = new URLSearchParams({
+      collection: 'distro',
+      q: 'ZEBU',
+      sort: 'title',
+      area: 'distro',
+      format: group,
+      limit: '1',
+    });
+    const read = async () => {
+      const response = await readStaffWorkspace(new Request(`https://staff.invalid/?${params}`), deps);
+      return (await response.json<{ data: { items: { id: string }[]; total: number; nextCursor?: string } }>()).data;
+    };
+    const first = await read();
+    expect(first).toMatchObject({ items: [{ id: 'legacy' }], total: 4 });
+    expect(first.nextCursor).toBeTruthy();
+    params.set('cursor', first.nextCursor!);
+    const second = await read();
+    expect(second).toMatchObject({ items: [{ id: 'typed' }], total: 4 });
+    expect(second.nextCursor).toBeUndefined();
+  } finally {
+    await db.prepare("DELETE FROM ec_distro WHERE id IN ('legacy', 'typed', 'merch', 'miss')").run();
+    await scoped.db.destroy();
+  }
 });
 
 test('Overview keeps bounded recent publication truth without list enrichment or commerce', async () => {
   await env.TEST_SNAPSHOTS.delete(currentPublicationKey('local'));
+  const { scoped } = await nativeWorkspace();
+  const db = env.TEST_CMS_DB;
   const sections = Object.keys(sourceCollectionNames);
   const entries = Array.from({ length: 5 }, (_, i) => ({
     id: `overview-${i}`,
     slug: `overview-${i}`,
     data: i ? { title: 'Instagram' } : {},
     updatedAt: `2026-09-22T00:00:0${i}Z`,
-    draftRevisionId: i ? `draft-${i}` : null,
-    liveRevisionId: null,
+    draftRevisionId: i ? `overview-draft-${i}` : null,
   }));
-  const recent = vi.spyOn(ContentRepository.prototype, 'findMany').mockImplementation(
-    async () =>
-      ({
-        items: entries,
-        nextCursor: 'unused',
-      }) as never,
-  );
   const list = vi.fn(() => {
     throw new Error('Unused list enrichment');
   });
@@ -225,8 +125,8 @@ test('Overview keeps bounded recent publication truth without list enrichment or
     throw new Error('Commerce unavailable');
   });
   const deps = {
-    runtime: { db: {}, handleContentList: list } as unknown as EmDashRuntime,
-    db: env.TEST_CMS_DB,
+    runtime: { db: scoped.db, handleContentList: list } as unknown as EmDashRuntime,
+    db,
     commerce: env.COMMERCE_DB,
     readOpenPreorders: async () => [],
     bucket: env.TEST_SNAPSHOTS,
@@ -270,51 +170,101 @@ test('Overview keeps bounded recent publication truth without list enrichment or
       }
     ).data.items;
   };
-  const full = await read();
-  expect(full).toHaveLength(20);
-  expect(full.map((item) => item.updatedAt)).toEqual(
-    full
-      .map((item) => item.updatedAt)
-      .sort()
-      .reverse(),
-  );
-  expect(recent.mock.calls).toEqual(
-    sections.map((section) => [
-      section,
-      {
-        limit: 5,
-        orderBy: { field: 'updatedAt', direction: 'desc' },
-      },
-    ]),
-  );
-  // Narrow the fixture, not the endpoint: enough room to compare every visible state.
-  recent.mockImplementation(async (section) => ({ items: section === 'socials' ? entries : [] }) as never);
-  await publish('draft-1');
-  const reads = vi.spyOn(env.TEST_SNAPSHOTS, 'get');
-  const accepted = await read();
-  expect(accepted.map((item) => item.id)).toEqual(['overview-4', 'overview-3', 'overview-2', 'overview-0']);
-  expect(accepted.at(-1)?.publicationState).toBe('draft');
-  await env.TEST_CMS_DB.prepare(
-    `INSERT INTO _blackbox_publications
-    (id, environment, actor_email, requested_revision, requested_at, request_json)
-    VALUES (?, 'local', 'fixture@example.com', 'draft-4', 1, ?)`,
-  )
-    .bind(crypto.randomUUID(), JSON.stringify({ collection: 'socials', recordId: 'overview-3' }))
-    .run();
-  await publish('older');
-  const changed = await read();
-  expect(changed.map((item) => item.publicationState)).toEqual(['pending', 'pending', 'draft', 'changes', 'draft']);
-  await read();
-  expect(reads.mock.calls.filter(([key]) => key.endsWith('/current.json'))).toHaveLength(3);
-  expect(reads.mock.calls.filter(([key]) => key.includes('/manifest/'))).toHaveLength(2);
-  recent.mockResolvedValue({ items: [] } as never);
-  expect(await read()).toEqual([]);
-  expect(list).not.toHaveBeenCalled();
-  expect(commerce).not.toHaveBeenCalled();
-  recent.mockRejectedValueOnce(new Error('Recent content unavailable'));
-  await expect(read()).rejects.toThrow('Recent content unavailable');
-  reads.mockRejectedValueOnce(new Error('Pointer unavailable'));
-  await expect(read()).rejects.toThrow('Pointer unavailable');
+  const removeEntries = (collections: string[]) =>
+    db.batch(collections.map((section) => db.prepare(`DELETE FROM ec_${section} WHERE id LIKE 'overview-%'`)));
+  const publicationId = crypto.randomUUID();
+  const itemPublicationId = crypto.randomUUID();
+  try {
+    await db.batch(
+      entries
+        .filter((item) => item.draftRevisionId)
+        .map((item) =>
+          db
+            .prepare("INSERT INTO revisions (id, collection, entry_id, data) VALUES (?, 'socials', ?, ?)")
+            .bind(item.draftRevisionId, item.id, JSON.stringify(item.data)),
+        ),
+    );
+    await db.batch(
+      sections.flatMap((section) =>
+        entries.map((item) =>
+          db
+            .prepare(
+              `INSERT INTO ec_${section} (id, slug, title, updated_at, draft_revision_id) VALUES (?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              item.id,
+              item.slug,
+              item.data.title ?? null,
+              section === 'socials' ? item.updatedAt : item.updatedAt.replace('09-22', '09-20'),
+              section === 'socials' ? item.draftRevisionId : null,
+            ),
+        ),
+      ),
+    );
+    await db
+      .prepare(
+        "INSERT INTO ec_socials (id, slug, updated_at) VALUES ('overview-sixth', 'overview-sixth', '2026-09-21T00:00:00Z')",
+      )
+      .run();
+    const full = await read();
+    expect(full).toHaveLength(20);
+    expect(full.map((item) => item.updatedAt)).toEqual(
+      full
+        .map((item) => item.updatedAt)
+        .sort()
+        .reverse(),
+    );
+    expect(full.filter((item) => item.collection === 'socials').map((item) => item.id)).toEqual([
+      'overview-4',
+      'overview-3',
+      'overview-2',
+      'overview-1',
+      'overview-0',
+    ]);
+
+    await removeEntries(sections.filter((section) => section !== 'socials'));
+    await db.prepare("DELETE FROM ec_socials WHERE id = 'overview-sixth'").run();
+    await publish('overview-draft-1');
+    const reads = vi.spyOn(env.TEST_SNAPSHOTS, 'get');
+    const accepted = await read();
+    expect(accepted.map((item) => item.id)).toEqual(['overview-4', 'overview-3', 'overview-2', 'overview-0']);
+    expect(accepted.at(-1)?.publicationState).toBe('draft');
+    const receipt = `INSERT INTO _blackbox_publications
+      (id, environment, actor_email, requested_revision, requested_at, request_json)
+      VALUES (?, 'local', 'fixture@example.com', ?, 1, ?)`;
+    await db.batch([
+      db
+        .prepare(receipt)
+        .bind(publicationId, 'overview-draft-3', JSON.stringify({ collection: 'socials', recordId: 'overview-3' })),
+      db.prepare(receipt).bind(itemPublicationId, 'overview-draft-4', null),
+    ]);
+    await publish('older');
+    const changed = await read();
+    expect(changed.map((item) => item.publicationState)).toEqual(['pending', 'pending', 'draft', 'changes', 'draft']);
+    await read();
+    expect(reads.mock.calls.filter(([key]) => key.endsWith('/current.json'))).toHaveLength(3);
+    expect(reads.mock.calls.filter(([key]) => key.includes('/manifest/'))).toHaveLength(2);
+    await removeEntries(['socials']);
+    expect(await read()).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
+    expect(commerce).not.toHaveBeenCalled();
+    const nativeRead = vi.spyOn(scoped.db, 'selectFrom').mockImplementationOnce(() => {
+      throw new Error('Recent content unavailable');
+    });
+    await expect(read()).rejects.toThrow('Recent content unavailable');
+    nativeRead.mockRestore();
+    reads.mockRejectedValueOnce(new Error('Pointer unavailable'));
+    await expect(read()).rejects.toThrow('Pointer unavailable');
+  } finally {
+    await removeEntries(sections);
+    await db.prepare("DELETE FROM revisions WHERE id LIKE 'overview-draft-%'").run();
+    await db
+      .prepare('DELETE FROM _blackbox_publications WHERE id IN (?, ?)')
+      .bind(publicationId, itemPublicationId)
+      .run();
+    await env.TEST_SNAPSHOTS.delete(currentPublicationKey('local'));
+    await scoped.db.destroy();
+  }
 });
 
 test('Overview rejects selection, filter and paging combinations before any I/O', async () => {
@@ -339,12 +289,14 @@ test('Overview rejects selection, filter and paging combinations before any I/O'
 });
 
 test('Overview starts native pages and pending lookup while the accepted pointer is pending', async () => {
+  const rows: { sql: string; count: number }[] = [];
+  trackD1Rows(env.TEST_CMS_DB, rows);
+  const { scoped } = await nativeWorkspace();
+  rows.length = 0;
   const pointer = Promise.withResolvers<null>();
   vi.spyOn(env.TEST_SNAPSHOTS, 'get').mockReturnValue(pointer.promise as never);
-  const recent = vi.spyOn(ContentRepository.prototype, 'findMany').mockResolvedValue({ items: [] } as never);
-  const pending = vi.spyOn(env.TEST_CMS_DB, 'prepare');
   const response = readStaffWorkspace(new Request('https://staff.invalid/?view=overview'), {
-    runtime: { db: {} } as EmDashRuntime,
+    runtime: { db: scoped.db } as EmDashRuntime,
     db: env.TEST_CMS_DB,
     commerce: env.COMMERCE_DB,
     readOpenPreorders: async () => [],
@@ -352,10 +304,15 @@ test('Overview starts native pages and pending lookup while the accepted pointer
     environment: 'local',
   });
   try {
-    await vi.waitFor(() => expect(pending).toHaveBeenCalled());
-    expect(recent).toHaveBeenCalledTimes(Object.keys(sourceCollectionNames).length);
+    await vi.waitFor(() =>
+      expect(rows.some(({ sql }) => sql.includes('FROM _blackbox_publications p JOIN selected'))).toBe(true),
+    );
+    for (const section of Object.keys(sourceCollectionNames)) {
+      expect(rows.filter(({ sql }) => sql.includes(`select * from "ec_${section}"`))).toHaveLength(1);
+    }
   } finally {
     pointer.resolve(null);
+    await response.finally(() => scoped.db.destroy());
   }
   expect((await response).status).toBe(200);
 });
@@ -458,7 +415,7 @@ test('workspace reuse follows fresh pointers, isolates targets, and never hides 
     environment: 'local' as const,
     snapshotCache,
   };
-  const request = () => new Request('https://staff.invalid/?collection=socials');
+  const request = () => new Request('https://staff.invalid/?collection=socials&id=link');
   const state = async () => {
     const response = await readStaffWorkspace(request(), deps);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
@@ -696,4 +653,1003 @@ test('an unavailable price-draft store degrades discovery instead of failing the
   expect(data.priceDraftsUnavailable).toBe(true);
   expect(data.items.map((entry) => entry.id)).toEqual(['draft-only']);
   expect('priceDraft' in data.items[0]!, 'Unknown drafts are omitted, not reported as none').toBe(false);
+});
+
+type Usage = { sql: string; count: number; written?: number };
+
+function trackD1Rows(db: D1Database, rows: Usage[]) {
+  const session = db.withSession('first-primary');
+  const sqlByStatement = new WeakMap<D1PreparedStatement, string>();
+  vi.spyOn(db, 'withSession').mockReturnValue(session);
+  function trackStatement(statement: D1PreparedStatement, sql: string) {
+    sqlByStatement.set(statement, sql);
+    const bind = statement.bind.bind(statement);
+    const all = statement.all.bind(statement);
+    vi.spyOn(statement, 'bind').mockImplementation((...values: unknown[]) => trackStatement(bind(...values), sql));
+    vi.spyOn(statement, 'all').mockImplementation(async () => {
+      const result = await all();
+      rows.push({ sql, count: result.meta.rows_read ?? 0, written: result.meta.rows_written ?? 0 });
+      return result;
+    });
+    return statement;
+  }
+  for (const binding of [db, session]) {
+    const prepare = binding.prepare.bind(binding);
+    vi.spyOn(binding, 'prepare').mockImplementation((sql) => trackStatement(prepare(sql), sql));
+    const batch = binding.batch.bind(binding);
+    vi.spyOn(binding, 'batch').mockImplementation(async (statements) => {
+      const results = await batch(statements);
+      for (const [index, result] of results.entries())
+        rows.push({
+          sql: sqlByStatement.get(statements[index]!) ?? 'batch',
+          count: result.meta.rows_read ?? 0,
+          written: result.meta.rows_written ?? 0,
+        });
+      return results;
+    });
+  }
+}
+
+function d1Usage(rows: Usage[]) {
+  return {
+    rowsRead: rows.reduce((total, result) => total + result.count, 0),
+    rowsWritten: rows.reduce((total, result) => total + (result.written ?? 0), 0),
+  };
+}
+
+test('the picker reads the saved Release and Artist while the publication check source is down', async ({ task }) => {
+  const { runtime, scoped } = await nativeWorkspace();
+  const db = env.TEST_CMS_DB;
+  const rows: Usage[] = [];
+  trackD1Rows(db, rows);
+  const prepare = env.COMMERCE_DB.prepare.bind(env.COMMERCE_DB);
+  const unavailable = vi.spyOn(env.COMMERCE_DB, 'prepare').mockImplementation((sql) => {
+    if (sql.includes('FROM CatalogOperation')) throw new Error('Publication check source unavailable');
+    return prepare(sql);
+  });
+  const deps = {
+    runtime,
+    db,
+    commerce: env.COMMERCE_DB,
+    bucket: env.TEST_SNAPSHOTS,
+    environment: 'local' as const,
+    readOpenPreorders: async () => [],
+  };
+  await db.batch([
+    db.prepare(`INSERT INTO revisions (id, collection, entry_id, data)
+      VALUES ('picker-draft', 'releases', 'picker-release', '{"title":"Saved release","_references":{"artist":["picker-group"]}}')`),
+    db.prepare(`INSERT INTO ec_releases (id, slug, title, locale, draft_revision_id)
+      VALUES ('picker-release', 'release', 'Old release', 'en', 'picker-draft')`),
+    db.prepare(`INSERT INTO ec_artists (id, slug, title, locale, translation_group)
+      VALUES ('picker-artist', 'artist', 'Saved artist', 'en', 'picker-group')`),
+  ]);
+  try {
+    const read = (query: string) => readStaffWorkspace(new Request(`https://staff.invalid/?${query}`), deps);
+    rows.length = 0;
+    const releases = await read('view=picker&collection=releases&q=Saved+artist');
+    expect(releases.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await releases.json()).toEqual({
+      success: true,
+      data: {
+        items: [
+          {
+            id: 'picker-release',
+            slug: 'release',
+            data: { title: 'Saved release', artist: 'picker-artist' },
+            artistTitle: 'Saved artist',
+          },
+        ],
+      },
+    });
+    const releaseUsage = d1Usage(rows);
+    rows.length = 0;
+    const artists = await read('view=picker&collection=artists');
+    expect(await artists.json()).toMatchObject({ data: { items: [{ id: 'picker-artist' }] } });
+    const artistUsage = d1Usage(rows);
+    expect(unavailable).not.toHaveBeenCalled();
+    expect(releaseUsage.rowsWritten + artistUsage.rowsWritten).toBe(0);
+    expect(releaseUsage.rowsRead + artistUsage.rowsRead).toBeLessThan(12);
+    Object.assign(task.meta, { staffPickerUsage: { release: releaseUsage, artist: artistUsage } });
+    expect((await read('view=picker&collection=artists&status=draft')).status).toBe(400);
+    const list = await read('collection=releases');
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({
+      success: true,
+      data: { total: 1, items: [{ id: 'picker-release', publicationState: 'checkUnknown' }] },
+    });
+  } finally {
+    await db.batch([
+      db.prepare("DELETE FROM ec_releases WHERE id = 'picker-release'"),
+      db.prepare("DELETE FROM ec_artists WHERE id = 'picker-artist'"),
+      db.prepare("DELETE FROM revisions WHERE id = 'picker-draft'"),
+    ]);
+    await scoped.db.destroy();
+  }
+});
+
+test('the picker continues beyond the collection scan limit with one bounded page', async ({ task }) => {
+  const { runtime, scoped } = await nativeWorkspace();
+  const db = env.TEST_CMS_DB;
+  const rows: Usage[] = [];
+  trackD1Rows(db, rows);
+  const deps = {
+    runtime,
+    db,
+    commerce: env.COMMERCE_DB,
+    bucket: env.TEST_SNAPSHOTS,
+    environment: 'local' as const,
+    readOpenPreorders: async () => [],
+  };
+  await db
+    .prepare(
+      `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1001)
+      INSERT INTO ec_artists (id, slug, title)
+      SELECT printf('picker-%04d', n), printf('picker-%04d', n), 'Artist ' || n FROM seq`,
+    )
+    .run();
+  try {
+    const read = (suffix = '') =>
+      readStaffWorkspace(new Request(`https://staff.invalid/?view=picker&collection=artists&limit=2${suffix}`), deps);
+    rows.length = 0;
+    const initial = await read();
+    expect(await initial.json()).toMatchObject({
+      data: { items: [{ id: 'picker-0001' }, { id: 'picker-0002' }], nextCursor: 'picker-0002' },
+    });
+    const first = d1Usage(rows);
+    rows.length = 0;
+    const empty = await read('&q=1001');
+    expect(await empty.json()).toEqual({ success: true, data: { items: [], nextCursor: 'picker-0050' } });
+    const search = d1Usage(rows);
+    rows.length = 0;
+    const continued = await read('&cursor=picker-0999&q=1001');
+    expect(await continued.json()).toMatchObject({ data: { items: [{ id: 'picker-1001' }] } });
+    const later = d1Usage(rows);
+    expect(first.rowsRead).toBeLessThanOrEqual(4);
+    expect(search.rowsRead).toBeLessThanOrEqual(51);
+    expect(later.rowsRead).toBeLessThanOrEqual(4);
+    expect(first.rowsWritten + search.rowsWritten + later.rowsWritten).toBe(0);
+    Object.assign(task.meta, { staffPickerLargeCollectionUsage: { first, search, later } });
+    const list = (suffix = '') =>
+      readStaffWorkspace(new Request(`https://staff.invalid/?collection=artists&limit=2${suffix}`), deps);
+    const large = await list();
+    expect(large.status).toBe(200);
+    const { data } = await large.json<{ data: { items: { id: string }[]; total: number; nextCursor: string } }>();
+    expect(data.total).toBe(1001);
+    expect(data.items).toHaveLength(2);
+    expect(data.nextCursor).toBeTruthy();
+    const continuation = await list(`&cursor=${encodeURIComponent(data.nextCursor)}`);
+    const next = await continuation.json<{ data: typeof data }>();
+    expect(next.data.total).toBe(1001);
+    expect(new Set([...data.items, ...next.data.items].map(({ id }) => id)).size).toBe(4);
+    expect((await list('&status=draft')).status).toBe(400);
+  } finally {
+    await db.prepare("DELETE FROM ec_artists WHERE id GLOB 'picker-[0-9]*'").run();
+    await scoped.db.destroy();
+  }
+});
+
+async function nativeWorkspace() {
+  const scoped = createRequestScopedDb({
+    config: { binding: 'TEST_CMS_DB', session: 'primary-first' },
+    isAuthenticated: true,
+    isWrite: true,
+    cookies: { get: () => undefined, set: () => undefined },
+    url: new URL('http://localhost'),
+  });
+  if (!scoped) throw new Error('Native D1 adapter unavailable');
+  await runMigrations(scoped.db);
+  const registry = new SchemaRegistry(scoped.db);
+  for (const slug of Object.keys(sourceCollectionNames)) {
+    if (await registry.getCollection(slug)) continue;
+    await registry.createCollection({ slug, label: slug, routable: false, supports: ['drafts', 'revisions'] });
+    await registry.createField(slug, { slug: 'title', label: 'Title', type: 'string' });
+  }
+  for (const [collection, fields] of [
+    ['distro', ['artist_or_label', 'group', 'format', 'format_override']],
+    ['navigation', ['order', 'url']],
+    ['socials', ['order', 'url']],
+    ['shows', ['date']],
+  ] as const) {
+    for (const field of fields)
+      if (!(await registry.getField(collection, field)))
+        await registry.createField(collection, {
+          slug: field,
+          label: field,
+          type: field === 'order' ? 'number' : 'string',
+        });
+  }
+  const repository = new ContentRepository(scoped.db);
+  const revisions = new RevisionRepository(scoped.db);
+  const runtime = {
+    db: scoped.db,
+    handleContentList: async (section: string, opts: { limit: number; cursor: string | undefined }) => ({
+      success: true,
+      data: await repository.findMany(section, {
+        ...opts,
+        orderBy: { field: 'createdAt', direction: 'asc' },
+      }),
+    }),
+    handleRevisionGet: async (id: string) => {
+      const item = await revisions.findById(id);
+      return item ? { success: true, data: { item } } : { success: false };
+    },
+  } as unknown as EmDashRuntime;
+  return { runtime, scoped };
+}
+
+test('To do and Review count share Review changes, including price-only drafts and bounded overflow', async ({
+  task,
+}) => {
+  const rows: Usage[] = [];
+  trackD1Rows(env.TEST_CMS_DB, rows);
+  trackD1Rows(env.COMMERCE_DB, rows);
+  const { runtime, scoped } = await nativeWorkspace();
+  const db = env.TEST_CMS_DB;
+  const releases = Array.from({ length: 135 }, (_, index) => {
+    const id = `todo-release-${String(index).padStart(3, '0')}`;
+    return {
+      collection: 'releases',
+      id,
+      slug: id,
+      revisionId: `${id}-live`,
+      data: {
+        catalog_number: `BBR#${String(index + 1).padStart(3, '0')}`,
+        title: `Release ${index}`,
+        artist: 'todo-artist',
+        release_stage: 'released',
+        release_date: '2026-01-01',
+        cover_image: { id: 'todo-image' },
+        cover_image_alt: 'Fixture cover',
+      },
+    };
+  });
+  const deps = {
+    runtime,
+    db,
+    commerce: env.COMMERCE_DB,
+    readOpenPreorders: async () => [],
+    bucket: env.TEST_SNAPSHOTS,
+    environment: 'local' as const,
+    readOrderSummary: async () => {
+      throw new Error('Orders unavailable');
+    },
+  };
+  const draft = {
+    collection: 'releases' as const,
+    recordId: releases[0]!.id,
+    price: { kind: 'fixed' as const, currencyCode: 'EUR' as const, amountMinor: 1800 },
+    liveAmountWhenStaged: 1500,
+    attempt: null,
+    updatedBy: null,
+    updatedAt: '2026-09-30T12:00:00.000Z',
+    revision: 'r1',
+  };
+  const seed = async (start: number, end: number) => {
+    const statements = releases.slice(start, end).flatMap((record, offset) => {
+      const index = start + offset;
+      const revised = index === 1 || index % 4 === 2;
+      const draftRevision = revised ? `${record.id}-draft` : null;
+      const entry = db
+        .prepare(
+          `INSERT INTO ec_releases
+        (id, slug, title, created_at, live_revision_id, draft_revision_id, locale)
+        VALUES (?, ?, ?, ?, ?, ?, 'en')`,
+        )
+        .bind(
+          record.id,
+          record.slug,
+          record.data.title,
+          new Date(Date.UTC(2026, 0, index + 1)).toISOString(),
+          record.revisionId,
+          draftRevision,
+        );
+      const live = db
+        .prepare("INSERT INTO revisions (id, collection, entry_id, data) VALUES (?, 'releases', ?, ?)")
+        .bind(record.revisionId, record.id, JSON.stringify(record.data));
+      return revised
+        ? [
+            live,
+            db
+              .prepare(
+                `INSERT INTO revisions (id, collection, entry_id, data)
+        VALUES (?, 'releases', ?, ?)`,
+              )
+              .bind(
+                draftRevision,
+                record.id,
+                JSON.stringify({
+                  ...record.data,
+                  title: index === 1 ? record.data.title : `Changed ${index}`,
+                  ...(index === 2 ? { summary: 'Saved summary' } : {}),
+                  _references: { artist: ['todo-artist-group'] },
+                }),
+              ),
+            entry,
+          ]
+        : [live, entry];
+    });
+    await db.batch(statements);
+  };
+  try {
+    await db
+      .prepare(
+        `INSERT INTO revisions (id, collection, entry_id, data)
+        VALUES ('todo-artist-live', 'artists', 'todo-artist', '{"title":"Fixture Band"}')`,
+      )
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO ec_artists (id, slug, title, translation_group, locale, live_revision_id)
+      VALUES ('todo-artist', 'todo-artist', 'Fixture Band', 'todo-artist-group', 'en', 'todo-artist-live')`,
+      )
+      .run();
+    await new OptionsRepository(scoped.db).set(
+      `plugin:blackbox-editorial:price-draft:releases:${draft.recordId}`,
+      draft,
+    );
+    await seed(0, 4);
+    await env.TEST_SNAPSHOTS.delete(currentPublicationKey('local'));
+    const bytes = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWZkAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    const { sha256, size } = await storeSnapshotMedia(deps.bucket, 'local', bytes);
+    const snapshot = await completeSnapshot(
+      deps.bucket,
+      'local',
+      JSON.stringify({
+        schemaVersion: 1,
+        environment: 'local',
+        media: [{ id: 'todo-image', sha256, size, filename: 'cover.png', mimeType: 'image/png', width: 1, height: 1 }],
+        records: [
+          {
+            collection: 'artists',
+            id: 'todo-artist',
+            slug: 'todo-artist',
+            revisionId: 'todo-artist-live',
+            data: {
+              title: 'Fixture Band',
+              genre: 'Rock',
+              bio: 'Fixture artist',
+              image: { id: 'todo-image' },
+              image_alt: 'Fixture artist',
+            },
+          },
+          ...releases.slice(0, -1),
+        ],
+      }),
+    );
+    await activatePublication(deps.bucket, 'local', {
+      id: crypto.randomUUID(),
+      snapshotSha256: snapshot.sha256,
+      generation: 0,
+    });
+    const read = (view: string) =>
+      readStaffWorkspace(new Request(`https://staff.invalid/?view=${view}`), {
+        ...deps,
+        readPriceDrafts: async () => [draft],
+      });
+    const old = await read('changes&collection=releases');
+    expect((await old.json<{ data: { items: { id: string }[] } }>()).data.items.map((item) => item.id)).toEqual([
+      releases[0]!.id,
+      releases[2]!.id,
+    ]);
+    const todo = await read('todo');
+    expect(todo.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await todo.json()).toMatchObject({
+      changes: {
+        kind: 'ready',
+        value: {
+          count: { total: true, count: 2 },
+          firstEntries: [
+            { entryId: releases[0]!.id, collection: 'releases', title: 'Release 0' },
+            { entryId: releases[2]!.id, collection: 'releases', title: 'Changed 2' },
+          ],
+        },
+      },
+      orders: { kind: 'unavailable' },
+      recentlyDone: { kind: 'unavailable' },
+    });
+    expect(await (await read('review-count')).json()).toEqual({ kind: 'ready', value: { total: true, count: 2 } });
+    for (const invalid of ['todo&limit=1', 'review-count&view=changes']) expect((await read(invalid)).status).toBe(400);
+
+    await seed(4, releases.length);
+    rows.length = 0;
+    expect(await (await read('review-count')).json()).toEqual({ kind: 'ready', value: { total: false, atLeast: 26 } });
+    const statements = [...rows];
+    const plan = await db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT id, slug, draft_revision_id, live_revision_id
+      FROM ec_releases WHERE deleted_at IS NULL ORDER BY created_at, id LIMIT 100`,
+      )
+      .all<{ detail: string }>();
+    expect(plan.results.map(({ detail }) => detail).join(' ')).toContain('idx_ec_releases_deleted_created_id');
+    const rowsRead = statements.reduce((total, result) => total + result.count, 0);
+    Object.assign(task.meta, { staffDataContract: { read: 'savedChanges', rowsRead, statements, plan: plan.results } });
+    expect(rowsRead).toBeGreaterThan(100);
+    expect(rowsRead).toBeLessThan(250);
+
+    await db.batch(
+      (['pending', 'failed'] as const).map((status, index) => {
+        const { id: recordId, data } = releases[index + 3]!;
+        const revisionId = `${recordId}-${status}`;
+        return db
+          .prepare(
+            `INSERT INTO _blackbox_publications
+        (id, environment, actor_email, requested_revision, requested_at, status, request_json)
+        VALUES (?, 'local', 'slice-three@example.com', ?, ?, ?, ?)`,
+          )
+          .bind(
+            crypto.randomUUID(),
+            revisionId,
+            Date.now() + index,
+            status,
+            JSON.stringify({ collection: 'releases', recordId, revisionId, title: data.title }),
+          );
+      }),
+    );
+    const listUsage: Record<string, ReturnType<typeof d1Usage> & { enrichment: number; statements: Usage[] }> = {};
+    const list = async (label: string, params = new URLSearchParams()) => {
+      rows.length = 0;
+      const response = await readStaffWorkspace(
+        new Request(`https://staff.invalid/?collection=releases&limit=25&${params}`),
+        deps,
+      );
+      expect(response.status).toBe(200);
+      const { data } = (await response.json()) as {
+        data: {
+          items: { id: string; publicationState: string }[];
+          total: number;
+          nextCursor?: string;
+        };
+      };
+      const usage = d1Usage(rows);
+      const enrichment = d1Usage(
+        rows.filter(
+          ({ sql }) => !sql.includes(' AS positionValue FROM') && !sql.startsWith('SELECT count(*) AS total'),
+        ),
+      ).rowsRead;
+      listUsage[label] = { ...usage, enrichment, statements: [...rows] };
+      expect(enrichment).toBeLessThan(150);
+      expect(
+        usage.rowsRead,
+        JSON.stringify(rows.map(({ sql, count }) => [sql.trim().slice(0, 100), count])),
+      ).toBeLessThan(700);
+      expect(usage.rowsWritten).toBe(0);
+      expect(data).not.toHaveProperty('counts');
+      expect(data.total).toBe(135);
+      return data;
+    };
+    const unfiltered = await list('first');
+    expect(unfiltered.items).toHaveLength(25);
+    expect(unfiltered.nextCursor).toBeTruthy();
+    const filters = new URLSearchParams({ q: 'Fixture Band', sort: 'title' });
+    const first = await list('search', filters);
+    expect(first.items).toHaveLength(25);
+    expect(first.nextCursor).toBeTruthy();
+    filters.set('cursor', first.nextCursor!);
+    const second = await list('searchContinuation', filters);
+    expect(second.items).toHaveLength(25);
+    expect(new Set([...first.items, ...second.items].map(({ id }) => id)).size).toBe(50);
+    expect(first.items).toEqual(unfiltered.items);
+    const check = await list('checkNeeded', new URLSearchParams({ q: releases[4]!.slug }));
+    expect(check.items).toMatchObject([{ id: releases[4]!.id, publicationState: 'checkNeeded' }]);
+    expect(check.nextCursor).toBeUndefined();
+    const countPlan = await db
+      .prepare('EXPLAIN QUERY PLAN SELECT count(*) AS total FROM ec_releases WHERE deleted_at IS NULL')
+      .all<{ detail: string }>();
+    expect(countPlan.results.map(({ detail }) => detail).join(' ')).toContain('COVERING INDEX');
+    Object.assign(task.meta, { staffListUsage: listUsage, staffListCountPlan: countPlan.results });
+
+    await db
+      .prepare("INSERT INTO ec_distro (id, slug, title) VALUES ('entry-changes-draft', 'entry-changes-draft', 'Draft')")
+      .run();
+    const entryReads = [];
+    for (const [scenario, selection, status, value, maxRows] of [
+      [
+        'two fields',
+        `releases&id=${releases[2]!.id}`,
+        200,
+        {
+          kind: 'published',
+          changedFields: ['title', 'summary'],
+          priceDraft: false,
+        },
+        4,
+      ],
+      ['draft', 'distro&id=entry-changes-draft', 200, { kind: 'draft', priceDraft: false }, 2],
+      [
+        'price only',
+        `releases&id=${releases[0]!.id}`,
+        200,
+        {
+          kind: 'published',
+          changedFields: [],
+          priceDraft: true,
+        },
+        2,
+      ],
+      ['unknown ID', 'distro&id=entry-changes-missing', 404, undefined, 1],
+    ] as const) {
+      rows.length = 0;
+      const response = await read(`entry-changes&collection=${selection}`);
+      expect(response.status, scenario).toBe(status);
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      if (value) expect(await response.json()).toEqual({ kind: 'ready', value });
+      const rowsRead = rows.reduce((total, result) => total + result.count, 0);
+      expect(rowsRead, scenario).toBeLessThanOrEqual(maxRows);
+      entryReads.push({ scenario, rowsRead, statements: [...rows] });
+    }
+    Object.assign(task.meta, { staffEntryChanges: entryReads });
+    for (const invalid of ['releases&id=known&id=other', 'artists&id=known', 'releases&id=known&limit=1'])
+      expect((await read(`entry-changes&collection=${invalid}`)).status).toBe(400);
+  } finally {
+    await db.batch([
+      db.prepare("DELETE FROM ec_distro WHERE id = 'entry-changes-draft'"),
+      db.prepare("DELETE FROM ec_artists WHERE id = 'todo-artist'"),
+      db.prepare("DELETE FROM ec_releases WHERE id LIKE 'todo-release-%'"),
+      db.prepare("DELETE FROM revisions WHERE id LIKE 'todo-release-%'"),
+      db.prepare("DELETE FROM revisions WHERE id = 'todo-artist-live'"),
+      db.prepare("DELETE FROM _blackbox_publications WHERE actor_email = 'slice-three@example.com'"),
+      db
+        .prepare('DELETE FROM options WHERE name = ?')
+        .bind(`plugin:blackbox-editorial:price-draft:releases:${draft.recordId}`),
+    ]);
+    await deps.bucket.delete(currentPublicationKey('local'));
+    await scoped.db.destroy();
+  }
+});
+
+test.for(['navigation', 'socials'] as const)(
+  'reordering %s stages private drafts and rejects stale sets',
+  async (collection, { task }) => {
+    const rows: Usage[] = [];
+    const db = env.TEST_CMS_DB;
+    trackD1Rows(db, rows);
+    const { runtime, scoped } = await nativeWorkspace();
+    const deps = {
+      runtime,
+      db,
+      commerce: env.COMMERCE_DB,
+      bucket: env.TEST_SNAPSHOTS,
+      environment: 'local' as const,
+      readOpenPreorders: async () => [],
+      email: 'member@example.com',
+    };
+    const records = ['first', 'second'].map((id, order) => ({
+      collection,
+      id,
+      slug: id,
+      revisionId: `${id}-live`,
+      data:
+        collection === 'socials'
+          ? { title: order === 0 ? 'Instagram' : 'Facebook', url: 'https://example.com', visible: true, order }
+          : { title: id, url: order === 0 ? '/news/' : '/artists/', show_in_header: true, show_in_footer: true, order },
+    }));
+    const load = (suffix = '') =>
+      readStaffWorkspace(new Request(`https://staff.invalid/?collection=${collection}${suffix}`), deps);
+    const accepted = await completeSnapshot(
+      deps.bucket,
+      'local',
+      JSON.stringify({ schemaVersion: 1, environment: 'local', records, media: [] }),
+    );
+    await activatePublication(deps.bucket, 'local', {
+      id: crypto.randomUUID(),
+      snapshotSha256: accepted.sha256,
+      generation: 0,
+    });
+    const draftUrl = collection === 'socials' ? 'https://example.com/saved' : '/shows/';
+    await db.batch([
+      db
+        .prepare("INSERT INTO revisions (id, collection, entry_id, data) VALUES ('first-draft', ?, 'first', ?)")
+        .bind(collection, JSON.stringify({ ...records[0]!.data, url: draftUrl })),
+      ...records.flatMap((record) => [
+        db
+          .prepare('INSERT INTO revisions (id, collection, entry_id, data) VALUES (?, ?, ?, ?)')
+          .bind(record.revisionId, collection, record.id, JSON.stringify(record.data)),
+        db
+          .prepare(
+            `INSERT INTO ec_${collection} (id, slug, title, url, "order", live_revision_id, draft_revision_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            record.id,
+            record.slug,
+            record.data.title,
+            record.data.url,
+            record.data.order,
+            record.revisionId,
+            record.id === 'first' ? 'first-draft' : null,
+          ),
+      ]),
+    ]);
+    try {
+      const list = async () =>
+        (
+          await (
+            await load()
+          ).json<{ data: { items: { id: string; orderRevision: string; data: { order: number } }[] } }>()
+        ).data.items;
+      const entries = (await list())
+        .reverse()
+        .map(({ id, orderRevision }) => ({ id, expectedRevision: orderRevision }));
+      rows.length = 0;
+      const saved = await writeStaffLinkOrder({ collection, entries }, deps);
+      expect(saved.status).toBe(200);
+      expect(saved.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(await saved.json()).toEqual({ success: true, data: { changedIds: ['second', 'first'] } });
+      const success = d1Usage(rows);
+      expect(success.rowsWritten).toBeGreaterThanOrEqual(4);
+      expect(success.rowsRead).toBeLessThan(85);
+
+      const listed = await list();
+      expect(listed.map((item) => [item.id, item.data.order])).toEqual([
+        ['second', 0],
+        ['first', 1],
+      ]);
+      const review = (await (await load('&view=changes')).json<{ data: { items: { id: string; data: object }[] } }>())
+        .data.items;
+      expect(review.map(({ id }) => id).sort()).toEqual(['first', 'second']);
+      expect(review.find(({ id }) => id === 'first')?.data).toMatchObject({ url: draftUrl, order: 1 });
+      expect(
+        (await db.prepare(`SELECT id, "order", live_revision_id AS revision FROM ec_${collection} ORDER BY id`).all())
+          .results,
+      ).toEqual(records.map(({ id, revisionId, data }) => ({ id, order: data.order, revision: revisionId })));
+      expect(await (await deps.bucket.get(currentPublicationKey('local')))?.text()).toContain(accepted.sha256);
+
+      rows.length = 0;
+      const staleResponse = await writeStaffLinkOrder({ collection, entries }, deps);
+      expect(staleResponse.status).toBe(409);
+      expect(await staleResponse.json()).toMatchObject({ code: 'order_conflict' });
+      const stale = d1Usage(rows);
+      expect(stale.rowsWritten).toBe(0);
+      const last = listed[1]!;
+      rows.length = 0;
+      const incompleteResponse = await writeStaffLinkOrder(
+        { collection, entries: [{ id: last.id, expectedRevision: last.orderRevision }] },
+        deps,
+      );
+      expect(incompleteResponse.status).toBe(409);
+      expect(await incompleteResponse.json()).toMatchObject({ code: 'order_conflict' });
+      const incomplete = d1Usage(rows);
+      expect(incomplete.rowsWritten).toBe(0);
+      await db
+        .prepare(
+          `INSERT INTO _blackbox_publications
+          (id, environment, actor_email, requested_revision, requested_at, request_json)
+          VALUES ('link-order-pending', 'local', 'member@example.com', 'other-revision', 1, ?)`,
+        )
+        .bind(JSON.stringify({ records: [{ collection, recordId: last.id }] }))
+        .run();
+      const current = listed.map(({ id, orderRevision }) => ({ id, expectedRevision: orderRevision }));
+      const blockedUsage = [];
+      for (const blockedOrder of [current, [...current].reverse()]) {
+        rows.length = 0;
+        const blocked = await writeStaffLinkOrder({ collection, entries: blockedOrder }, deps);
+        expect(blocked.status).toBe(409);
+        expect(blocked.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await blocked.json()).toMatchObject({
+          code: 'publication_in_progress',
+          detail: 'The website is updating. Try again when it finishes.',
+        });
+        const usage = d1Usage(rows);
+        expect(usage.rowsWritten).toBe(0);
+        expect(usage.rowsRead).toBeLessThan(85);
+        blockedUsage.push(usage);
+      }
+      await db.prepare("DELETE FROM _blackbox_publications WHERE id = 'link-order-pending'").run();
+      Object.assign(task.meta, { staffLinkOrderUsage: { collection, success, stale, incomplete, blockedUsage } });
+      expect(await list()).toEqual(listed);
+    } finally {
+      await db.batch([
+        db.prepare("DELETE FROM _blackbox_publications WHERE id = 'link-order-pending'"),
+        db.prepare(`DELETE FROM ec_${collection} WHERE id IN ('first', 'second')`),
+        db.prepare("DELETE FROM revisions WHERE collection = ? AND entry_id IN ('first', 'second')").bind(collection),
+        db
+          .prepare("DELETE FROM _emdash_revision_prune_queue WHERE collection = ? AND entry_id IN ('first', 'second')")
+          .bind(collection),
+      ]);
+      await deps.bucket.delete(currentPublicationKey('local'));
+      await scoped.db.destroy();
+    }
+  },
+);
+
+test('Recently done merges only completed activity by finish time and bounds history reads', async ({ task }) => {
+  const cms = env.TEST_CMS_DB;
+  const commerce = env.COMMERCE_DB;
+  const at = Date.UTC(2026, 11, 7);
+  const stamp = (offset: number) => new Date(at + offset).toISOString();
+  const recoveredId = crypto.randomUUID();
+  const releaseId = crypto.randomUUID();
+  const insert = cms.prepare(`INSERT INTO _blackbox_publications
+    (id, environment, actor_email, requested_revision, requested_at, completed_at, status, snapshot_sha256, attempts, request_json)
+    VALUES (?, 'local', 'recent-done@example.com', 'revision', ?, ?, ?, ?, ?, ?)`);
+  await cms.batch([
+    insert.bind(
+      recoveredId,
+      at + 1,
+      at + 8,
+      'live',
+      'a'.repeat(64),
+      1,
+      JSON.stringify({
+        collection: 'news',
+        recordId: 'news-recovered',
+        revisionId: 'revision',
+        title: 'Recovered story',
+      }),
+    ),
+    insert.bind(
+      releaseId,
+      at + 7,
+      at + 7,
+      'live',
+      'b'.repeat(64),
+      0,
+      JSON.stringify({
+        records: [
+          { collection: 'releases', recordId: 'release-resolved', revisionId: 'revision', title: 'Resolved release' },
+          { collection: 'news', recordId: 'news-published', revisionId: 'revision', title: 'Published story' },
+        ],
+      }),
+    ),
+    insert.bind(crypto.randomUUID(), at + 50, null, 'pending', null, 0, null),
+    insert.bind(crypto.randomUUID(), at + 50, at + 52, 'failed', null, 2, null),
+    cms
+      .prepare(
+        `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 135)
+      INSERT INTO _blackbox_publications
+      (id, environment, actor_email, requested_revision, requested_at, completed_at, status, snapshot_sha256)
+      SELECT 'recent-old-' || n, 'local', 'recent-done@example.com', 'revision', ?, ?, 'live', ? FROM seq`,
+      )
+      .bind(at + 6, at + 6, 'a'.repeat(64)),
+  ]);
+  await commerce
+    .prepare(
+      `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 135)
+    INSERT INTO CatalogOperation (id, kind, inputFingerprint, actorEmail, variantId, expectedRevision, step, status, results, updatedAt)
+    SELECT 'recent-check-' || n, CASE WHEN n = 1 THEN 'item_publish' ELSE 'price_change' END,
+      'fixture', 'recent-done@example.com', 'variant_recent', 1, 'completed', 'completed', ?, ? FROM seq`,
+    )
+    .bind(
+      JSON.stringify({ publicationId: releaseId, publishedRevisionId: 'revision', cmsSourceId: 'release-resolved' }),
+      stamp(9),
+    )
+    .run();
+  const rows: { sql: string; count: number }[] = [];
+  trackD1Rows(cms, rows);
+  trackD1Rows(commerce, rows);
+  const shipped = {
+    kind: 'orders_shipped',
+    finishedAt: stamp(10),
+    orderCount: 2,
+    shippingEmail: 'not_delivered',
+  } as const;
+  try {
+    await expect(
+      readStaffRecentlyDone({
+        db: cms,
+        commerce,
+        environment: 'local',
+        readRecentlyShipped: async () => [shipped],
+      }),
+    ).resolves.toEqual([
+      shipped,
+      {
+        kind: 'check_resolved',
+        finishedAt: stamp(9),
+        entry: { collection: 'releases', entryId: 'release-resolved', title: 'Resolved release' },
+        outcome: 'published',
+      },
+      { kind: 'website_publication', finishedAt: stamp(8), entryCount: 1, action: 'publish' },
+      {
+        kind: 'check_resolved',
+        finishedAt: stamp(8),
+        entry: { collection: 'news', entryId: 'news-recovered', title: 'Recovered story' },
+        outcome: 'website_confirmed',
+      },
+      { kind: 'website_publication', finishedAt: stamp(7), entryCount: 2, action: 'publish' },
+    ]);
+    const rowsRead = rows.reduce((total, result) => total + result.count, 0);
+    Object.assign(task.meta, { staffDataContract: { read: 'recentlyDoneCMS', rowsRead, statements: [...rows] } });
+    expect(rowsRead).toBeLessThan(30);
+  } finally {
+    await cms.prepare("DELETE FROM _blackbox_publications WHERE actor_email = 'recent-done@example.com'").run();
+    await commerce.prepare("DELETE FROM CatalogOperation WHERE actorEmail = 'recent-done@example.com'").run();
+  }
+});
+
+test('named checks coalesce unresolved items and use newer live and accepted revisions to suppress old attempts', async ({
+  task,
+}) => {
+  const cms = env.TEST_CMS_DB;
+  const commerce = env.COMMERCE_DB;
+  const rows: { sql: string; count: number }[] = [];
+  trackD1Rows(cms, rows);
+  trackD1Rows(commerce, rows);
+  const { runtime, scoped } = await nativeWorkspace();
+  const prisma = createPrismaClient(env);
+  const at = Date.UTC(2026, 11, 6);
+  const target = (recordId: string, revisionId: string, title?: string, collection = 'news') => ({
+    recordId,
+    revisionId,
+    title,
+    collection,
+  });
+  const liveItem = crypto.randomUUID();
+  const current = crypto.randomUUID();
+  const legacy = crypto.randomUUID();
+  const receipt = (id: string, time: number, status: string, revisionId: string, intent?: object) =>
+    cms
+      .prepare(
+        `INSERT INTO _blackbox_publications
+      (id, environment, actor_email, requested_revision, requested_at, status, snapshot_sha256, request_json)
+      VALUES (?, 'local', 'todo-check@example.com', ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        revisionId,
+        at + time,
+        status,
+        status === 'live' ? 'a'.repeat(64) : null,
+        intent ? JSON.stringify(intent) : null,
+      );
+  const variants = ['variant_todo_check_live', 'variant_todo_check_failed', 'variant_todo_check_missing'];
+  try {
+    for (const variantId of variants)
+      await prisma.storeItemOption.create({
+        data: {
+          variantId,
+          sourceKind: 'release',
+          sourceId: variantId,
+          cmsSourceId: variantId,
+          storeItemSlug: variantId,
+        },
+      });
+    const failedItem = crypto.randomUUID();
+    await cms.batch([
+      receipt(
+        liveItem,
+        5,
+        'live',
+        'item-live-revision',
+        target(variants[0]!, 'item-live-revision', 'Live item', 'releases'),
+      ),
+      receipt(
+        failedItem,
+        181,
+        'failed',
+        'item-failed-revision',
+        target(variants[1]!, 'item-failed-revision', 'Failed item', 'releases'),
+      ),
+      receipt(current, 182, 'pending', 'current-revision', {
+        records: [
+          target('todo-check-accepted', 'accepted-revision', 'Accepted'),
+          target('todo-check-current', 'current-revision'),
+        ],
+      }),
+      receipt(legacy, 183, 'failed', 'legacy-check-revision'),
+      receipt(crypto.randomUUID(), 184, 'pending', 'unmapped-legacy-revision'),
+      ...Array.from({ length: 135 }, (_, index) =>
+        receipt(
+          crypto.randomUUID(),
+          10 + index,
+          ['pending', 'failed', 'live'][index % 3]!,
+          `historical-${index}`,
+          target('todo-check-old', `historical-${index}`, 'Older attempt'),
+        ),
+      ),
+      cms.prepare(
+        `INSERT INTO ec_news (id, slug, title) VALUES ('todo-check-current', 'todo-check-current', 'Current story')`,
+      ),
+      cms.prepare(
+        `INSERT INTO ec_releases (id, slug, title) VALUES ('variant_todo_check_missing', 'variant_todo_check_missing', 'Missing receipt item')`,
+      ),
+      cms.prepare(`INSERT INTO revisions (id, collection, entry_id, data)
+        VALUES ('legacy-check-revision', 'news', 'todo-check-legacy', '{"title":"Earlier story"}')`),
+    ]);
+    const operation = (variant: string, kind: string, status: string, receiptId?: string, revisionId?: string) =>
+      commerce
+        .prepare(
+          `INSERT INTO CatalogOperation (id, variantId, kind, status, step, expectedRevision, inputFingerprint, actorEmail, results)
+        VALUES (?, ?, ?, ?, ?, 1, 'fixture', 'todo-check@example.com', ?)`,
+        )
+        .bind(
+          crypto.randomUUID(),
+          variant,
+          kind,
+          status,
+          status === 'completed' ? 'completed' : 'publication_requested',
+          JSON.stringify({ publicationId: receiptId, publishedRevisionId: revisionId }),
+        );
+    await commerce.batch([
+      operation(variants[0]!, 'item_publish', 'needs_review', liveItem, 'item-live-revision'),
+      operation(variants[1]!, 'item_publish', 'pending', failedItem, 'item-failed-revision'),
+      operation(variants[2]!, 'item_publish', 'pending', crypto.randomUUID(), 'unknown-revision'),
+      ...Array.from({ length: 150 }, (_, index) =>
+        operation(`variant_todo_check_z${index}`, 'price_change', index < 19 ? 'pending' : 'completed'),
+      ),
+    ]);
+    rows.length = 0;
+    const checks = await readStaffPublicationChecks({
+      runtime,
+      db: cms,
+      commerce,
+      environment: 'local',
+      snapshot: {
+        schemaVersion: 1,
+        environment: 'local',
+        media: [],
+        records: [
+          {
+            collection: 'news',
+            id: 'todo-check-accepted',
+            slug: 'todo-check-accepted',
+            revisionId: 'accepted-revision',
+            data: { title: 'Accepted' },
+          },
+        ],
+      },
+    });
+    expect(checks.kind).toBe('partial');
+    expect(checks.entries).toEqual(
+      expect.arrayContaining([
+        {
+          kind: 'website',
+          status: 'pending',
+          collection: 'news',
+          entryId: 'todo-check-current',
+          publicationId: current,
+          title: 'Current story',
+        },
+        {
+          kind: 'website',
+          status: 'failed',
+          collection: 'news',
+          entryId: 'todo-check-legacy',
+          publicationId: legacy,
+          title: 'Earlier story',
+        },
+        {
+          kind: 'item',
+          status: 'needs_review',
+          collection: 'releases',
+          entryId: variants[0],
+          variantId: variants[0],
+          title: 'Live item',
+        },
+        {
+          kind: 'item',
+          status: 'failed',
+          collection: 'releases',
+          entryId: variants[1],
+          variantId: variants[1],
+          title: 'Failed item',
+        },
+        {
+          kind: 'item',
+          status: 'pending',
+          collection: 'releases',
+          entryId: variants[2],
+          variantId: variants[2],
+          title: 'Missing receipt item',
+        },
+      ]),
+    );
+    expect(checks.entries).toHaveLength(5);
+    const rowsRead = rows.reduce((total, result) => total + result.count, 0);
+    expect(rowsRead).toBeGreaterThan(63);
+    expect(rowsRead).toBeLessThan(150);
+    Object.assign(task.meta, { staffDataContract: { read: 'publicationChecks', rowsRead, statements: [...rows] } });
+  } finally {
+    await cms.batch([
+      cms.prepare("DELETE FROM _blackbox_publications WHERE actor_email = 'todo-check@example.com'"),
+      cms.prepare("DELETE FROM revisions WHERE id = 'legacy-check-revision'"),
+      cms.prepare("DELETE FROM ec_news WHERE id = 'todo-check-current'"),
+      cms.prepare("DELETE FROM ec_releases WHERE id = 'variant_todo_check_missing'"),
+    ]);
+    await commerce.prepare("DELETE FROM CatalogOperation WHERE actorEmail = 'todo-check@example.com'").run();
+    await prisma.storeItemOption.deleteMany({ where: { variantId: { in: variants } } });
+    await scoped.db.destroy();
+  }
 });

@@ -165,7 +165,7 @@ function newAttempt(readiness: Awaited<ReturnType<StockApi['readSelling']>>, dra
   }
   if (readiness.state === 'setup_required') {
     const itemType = readiness.itemType ?? draft.itemType;
-    if (!itemType) throw new Error('Choose a format on the Price & stock tab before publishing the first price.');
+    if (!itemType) throw new Error('Choose a format in Edit price before publishing the first price.');
     return {
       command: 'initialize',
       operationId: crypto.randomUUID(),
@@ -174,7 +174,7 @@ function newAttempt(readiness: Awaited<ReturnType<StockApi['readSelling']>>, dra
       itemType,
     };
   }
-  throw new Error(`${readiness.reason} Check the Price & stock tab.`);
+  throw new Error(`${readiness.reason} Check Edit price.`);
 }
 
 // Applies a price draft through the existing authorized commands. The draft keeps its first attempt, so any

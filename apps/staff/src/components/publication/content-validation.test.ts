@@ -26,6 +26,17 @@ describe('content validation adapter', () => {
     expect(result.firstPath).toBe('title');
   });
 
+  it('names missing required values in plain words instead of schema wording', () => {
+    const release = getContentValidation('releases', { title: 'Barren Point', artist: '' });
+    expect(release.byPath.artist).toEqual(['Choose an artist.']);
+    expect(release.byPath.cover_image).toEqual(['Choose an image.']);
+    expect(release.byPath.cover_image_alt).toEqual(['Enter a value.']);
+    const distro = getContentValidation('distro', {});
+    expect(distro.byPath.format).toEqual(['Choose an option.']);
+    expect(distro.byPath.order).toEqual(['Enter a number.']);
+    expect(getContentValidation('shows', {}).byPath.lineup).toEqual(['Add at least one.']);
+  });
+
   it('keeps optional blanks valid and indexes nested row errors', () => {
     const result = getContentValidation('artists', {
       title: 'Artist',

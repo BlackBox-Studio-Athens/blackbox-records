@@ -37,7 +37,13 @@ test('a Distro draft that clears the legacy group publishes into the NOT NULL co
   const contexts = new Map([
     [
       'distro',
-      Promise.resolve({ timezone: 'UTC', fields: [], urlFields: [], writableFieldSlugs: new Set(['title', 'group']) }),
+      Promise.resolve({
+        timezone: 'UTC',
+        fields: [],
+        urlFields: [],
+        mediaFields: [],
+        writableFieldSlugs: new Set(['title', 'group']),
+      }),
     ],
   ]);
   const publish = () => new ContentRepository(scoped.db, contexts).publish('distro', 'record');

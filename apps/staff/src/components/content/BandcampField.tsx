@@ -2,6 +2,7 @@ import { BandcampPage, BandcampRecording } from '@blackbox/content-model';
 import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Link } from 'lucide-react';
 import { editorialRequest } from '../../lib/backend/editorial-api';
+import { useDraftProblem } from '../fields/draft-problems';
 import { bandcampRecordingFromInput } from '../publication/content-validation';
 import { Button } from '../ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from '../ui/field';
@@ -17,7 +18,7 @@ export type BandcampInput =
 type BandcampLookup =
   | { status: 'resolved'; recording: unknown }
   | { status: 'not_found'; suggestion?: string }
-  | { status: 'provider_blocked' };
+  | { status: 'provider_blocked'; suggestion?: string };
 
 export function bandcampInput(text: string): BandcampInput {
   if (!text.trim()) return { status: 'empty', text };
@@ -32,6 +33,11 @@ export function bandcampInputPending(input: BandcampInput) {
   return input.status !== 'empty' && input.status !== 'resolved';
 }
 
+/** What a typed link holds back from saving: a running check, a failed one (not found, blocked, invalid), or nothing. */
+export type BandcampWait = false | 'checking' | 'failed';
+const bandcampWait = (input: BandcampInput): BandcampWait =>
+  input.status === 'failed' ? 'failed' : bandcampInputPending(input) && 'checking';
+
 export default function BandcampField({
   stored,
   base,
@@ -45,7 +51,7 @@ export default function BandcampField({
   disabled: boolean;
   errors: string[];
   onChange(value: string): void;
-  onPendingChange?: ((pending: boolean) => void) | undefined;
+  onPendingChange?: ((pending: BandcampWait) => void) | undefined;
 }) {
   const [input, setInput] = useState<BandcampInput>(() => bandcampInput(stored));
   const text = input.text;
@@ -54,10 +60,13 @@ export default function BandcampField({
   callbacks.current = { onChange, onPendingChange };
   const request = useRef<AbortController | null>(null);
   const pending = bandcampInputPending(input);
+  const wait = bandcampWait(input);
+  // A failed check makes Listening read Needs attention.
+  useDraftProblem('bandcamp_embed_url', input.status === 'failed' ? input.message : '');
 
   useEffect(() => {
-    callbacks.current.onPendingChange?.(pending);
-  }, [pending]);
+    callbacks.current.onPendingChange?.(wait);
+  }, [wait]);
   useEffect(
     () => () => {
       request.current?.abort();
@@ -82,15 +91,19 @@ export default function BandcampField({
         .then((result) => {
           if (controller.signal.aborted) return;
           if (result.status === 'not_found' || result.status === 'provider_blocked') {
-            const suggestion = result.status === 'not_found' ? BandcampPage.parse(result.suggestion ?? '') : null;
+            const parsed = BandcampPage.parse(result.suggestion ?? '');
+            const suggestion = parsed?.kind === page.kind ? parsed : null;
+            const message =
+              result.status === 'not_found'
+                ? 'Bandcamp has no album or track at this link.'
+                : 'Bandcamp did not let us check this link.';
             setInput({
               status: 'failed',
               text,
-              message:
-                result.status === 'not_found'
-                  ? 'Bandcamp has no album or track at this link.'
-                  : 'Bandcamp is blocking automatic lookup from this server.',
-              ...(suggestion && suggestion.kind === page.kind ? { suggestion } : {}),
+              message: suggestion
+                ? `${message} A similar release exists at ${suggestion.url.replace('https://', '')}.`
+                : message,
+              ...(suggestion ? { suggestion } : {}),
             });
             return;
           }
@@ -121,7 +134,7 @@ export default function BandcampField({
     request.current?.abort();
     const next = bandcampInput(text);
     setInput(next);
-    callbacks.current.onPendingChange?.(bandcampInputPending(next));
+    callbacks.current.onPendingChange?.(bandcampWait(next));
     if (commit && next.status === 'empty') callbacks.current.onChange('');
     if (commit && next.status === 'resolved') callbacks.current.onChange(next.recording.player.embedUrl);
   }
@@ -167,18 +180,8 @@ export default function BandcampField({
       {pending && (
         <div className="flex flex-wrap gap-2">
           {suggestion && (
-            <Button
-              type="button"
-              className="h-auto max-w-full py-2 text-left whitespace-normal"
-              disabled={disabled}
-              onClick={() => change(suggestion.url)}
-            >
-              {/* Line breaks may fall only after a slash of the address. */}
-              Use{' '}
-              {suggestion.url
-                .replace('https://', '')
-                .split('/')
-                .flatMap((part, index) => (index ? [<wbr key={index} />, '/' + part] : [part]))}
+            <Button type="button" disabled={disabled} onClick={() => change(suggestion.url)}>
+              Use this link
             </Button>
           )}
           {failedPage && (

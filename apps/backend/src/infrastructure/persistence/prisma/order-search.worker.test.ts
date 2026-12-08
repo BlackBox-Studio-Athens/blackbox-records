@@ -1,10 +1,167 @@
 import { env } from 'cloudflare:workers';
+import { applyD1Migrations } from 'cloudflare:test';
 import { expect, it, vi } from 'vitest';
 
-import { PrismaOrderStateRepository, createPrismaClient } from './';
+import { PrismaOrderStateRepository, createPrismaClient, readStaffOrderSummaryRows } from './';
 import { PrismaStockRepository } from './prisma-stock-repository';
 import { athensToday } from '../../../domain/commerce';
 import { D1OrderDispatchRepository } from '../d1-order-dispatch-repository';
+
+it('keeps the active queue bounded after migrating older shipped orders', async ({ task }) => {
+  const db = env.TEST_MIGRATION_DB;
+  const migrationIndex = env.TEST_MIGRATIONS.findIndex(({ name }) => name.startsWith('0044_'));
+  expect(migrationIndex).toBeGreaterThan(0);
+  await applyD1Migrations(db, env.TEST_MIGRATIONS.slice(0, migrationIndex));
+  const oldPaidAt = '2024-01-01T10:00:00.000Z';
+  const paidAt = '2026-10-12T10:00:00.000Z';
+  await db.batch([
+    db
+      .prepare(
+        `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1200)
+      INSERT INTO "CheckoutOrder" ("id", "storeItemSlug", "variantId", "checkoutExpiresAt",
+        "status", "statusUpdatedAt", "paidAt", "createdAt", "updatedAt")
+      SELECT printf('history-%04d', n), 'record', 'variant_record', ?1, 'paid', ?1, ?1, ?1, ?1 FROM seq`,
+      )
+      .bind(oldPaidAt),
+    db.prepare(`INSERT INTO "OrderDispatch" ("orderId", "shippedAt", "updatedAt", "updatedBy")
+      SELECT "id", CASE WHEN "id" <> 'history-1200' THEN "paidAt" END, "paidAt", 'operator@example.com'
+      FROM "CheckoutOrder"`),
+    db
+      .prepare(
+        `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 105)
+      INSERT INTO "CheckoutOrder" ("id", "storeItemSlug", "variantId", "checkoutExpiresAt",
+        "status", "statusUpdatedAt", "paidAt", "createdAt", "updatedAt")
+      SELECT printf('active-%03d', n), 'record', 'variant_record', ?1,
+        CASE WHEN n <= 52 THEN 'paid' ELSE 'needs_review' END, ?1, ?1, ?1, ?1 FROM seq`,
+      )
+      .bind(paidAt),
+    db
+      .prepare(
+        `WITH line(n) AS (VALUES (1), (2), (3))
+      INSERT INTO "CheckoutOrderLine" ("id", "orderId", "storeItemSlug", "variantId", "quantity", "createdAt", "preorderStartedAt")
+      SELECT o."id" || '-' || line.n, o."id", 'record', 'variant_' || line.n, 1, ?1,
+        CASE WHEN line.n = 1 AND o."id" LIKE '%1' THEN ?1 END
+      FROM "CheckoutOrder" AS o CROSS JOIN line WHERE o."id" GLOB 'active-*' AND o."status" = 'paid'`,
+      )
+      .bind(paidAt),
+    db
+      .prepare(
+        `INSERT INTO "Stock" ("id", "variantId", "quantity", "onlineQuantity", "updatedAt",
+        "preorderStartedAt", "preorderShipDate")
+      VALUES ('active-stock', 'variant_1', 1, 1, ?1, ?1, '2026-10-14')`,
+      )
+      .bind(paidAt),
+  ]);
+  const migration = env.TEST_MIGRATIONS[migrationIndex]!;
+  const migrated = await db.batch(migration.queries.map((sql) => db.prepare(sql)));
+  expect(migrated[1]?.meta.changes).toBe(1199);
+  expect(
+    await db.prepare('SELECT COUNT(*) AS count FROM "CheckoutOrder" WHERE "dispatchShipped" = 1').first('count'),
+  ).toBe(1199);
+
+  const statements: string[] = [];
+  const usage: { rowsRead: number; rowsWritten: number }[] = [];
+  const summary = await readStaffOrderSummaryRows(
+    {
+      prepare(sql) {
+        statements.push(sql);
+        return db.prepare(sql);
+      },
+      async batch<T>(queries: D1PreparedStatement[]) {
+        const results = await db.batch<T>(queries);
+        usage.push(...results.map(({ meta }) => ({ rowsRead: meta.rows_read, rowsWritten: meta.rows_written })));
+        return results;
+      },
+    },
+    '2026-10-13',
+  );
+  expect(summary.candidates).toHaveLength(50);
+  expect(summary.candidates[0]).toMatchObject({ paidAt: oldPaidAt, bucket: 'ready' });
+  expect(summary.candidates.filter(({ bucket }) => bucket === 'waiting')).toHaveLength(5);
+  expect(summary).toMatchObject({ morePaid: true, needsReview: 50, moreNeedsReview: true });
+  const plan = await Promise.all(
+    statements.map(async (sql) => {
+      const { results } = await db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .bind(...Array.from(sql.matchAll(/\?/g), () => null))
+        .all<{ detail: string }>();
+      return results.map(({ detail }) => detail);
+    }),
+  );
+  expect(plan[0]?.join('\n')).toMatch(/CheckoutOrder_staff_todo_idx/);
+  expect(plan[0]?.join('\n')).toMatch(/CheckoutOrderLine_orderId/);
+  expect(plan[0]?.join('\n')).toMatch(/Stock_variantId_key/);
+  expect(plan[1]?.join('\n')).toMatch(/CheckoutOrder_status_createdAt_idx/);
+  expect(usage.reduce((total, { rowsRead }) => total + rowsRead, 0)).toBeLessThan(800);
+  expect(usage.every(({ rowsWritten }) => rowsWritten === 0)).toBe(true);
+  Object.assign(task.meta, {
+    staffOrderSummary: { usage, plan, shippedHistory: 1199, paid: 53, needsReview: 53 },
+    staffOrderMigration: migrated.map(({ meta }) => ({
+      rowsRead: meta.rows_read,
+      rowsWritten: meta.rows_written,
+      changes: meta.changes,
+    })),
+  });
+});
+
+it('classifies a matching open cycle once and bounds unclassified legacy orders at Athens midnight', async () => {
+  const prisma = createPrismaClient(env);
+  const createdAt = new Date('2026-10-10T00:00:00.000Z');
+  const cycle = createdAt.toISOString();
+  const ids = ['legacy', 'month', 'rollover', 'stale'];
+  try {
+    await prisma.checkoutOrder.createMany({
+      data: ids.map((id) => ({
+        id,
+        status: 'paid',
+        statusUpdatedAt: createdAt,
+        storeItemSlug: 'record',
+        variantId: 'variant_current',
+        checkoutExpiresAt: createdAt,
+        paidAt: createdAt,
+        createdAt,
+      })),
+    });
+    await prisma.stock.createMany({
+      data: [
+        { id: 'exact-a', variantId: 'variant_exact_a', preorderShipDate: '2026-10-13' },
+        { id: 'exact-b', variantId: 'variant_exact_b', preorderShipDate: '2026-10-13' },
+        { id: 'month', variantId: 'variant_month', preorderShipMonth: '2025-01' },
+      ].map((row) => ({ ...row, preorderStartedAt: cycle, onlineQuantity: 0, quantity: 0 })),
+    });
+    await env.COMMERCE_DB.prepare(
+      `
+      WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 102)
+      INSERT INTO "CheckoutOrderLine" ("id", "orderId", "storeItemSlug", "variantId", "quantity", "createdAt")
+      SELECT 'legacy-' || n, 'legacy', 'record', 'variant_legacy_' || n, 1, ? FROM seq
+    `,
+    )
+      .bind(cycle)
+      .run();
+    await prisma.checkoutOrderLine.createMany({
+      data: [
+        { orderId: 'rollover', variantId: 'variant_exact_a', preorderStartedAt: cycle },
+        { orderId: 'rollover', variantId: 'variant_exact_b', preorderStartedAt: cycle },
+        { orderId: 'month', variantId: 'variant_month', preorderStartedAt: cycle },
+        { orderId: 'stale', variantId: 'variant_month', preorderStartedAt: '2026-09-10T00:00:00.000Z' },
+      ].map((row) => ({
+        ...row,
+        id: `${row.orderId}-${row.variantId}`,
+        storeItemSlug: 'record',
+        quantity: 1,
+        createdAt,
+      })),
+    });
+    const bucket = async (now: string) => {
+      const { candidates } = await readStaffOrderSummaryRows(env.COMMERCE_DB, athensToday(new Date(now)));
+      return candidates.map(({ bucket }) => bucket);
+    };
+    await expect(bucket('2026-10-12T20:59:59Z')).resolves.toEqual(['unclassified', 'waiting', 'waiting', 'ready']);
+    await expect(bucket('2026-10-12T21:00:00Z')).resolves.toEqual(['unclassified', 'waiting', 'ready', 'ready']);
+  } finally {
+    await prisma.$disconnect();
+  }
+});
 
 it('returns an empty awaiting page without querying orders when there are no open cycles', async () => {
   const prisma = createPrismaClient(env);

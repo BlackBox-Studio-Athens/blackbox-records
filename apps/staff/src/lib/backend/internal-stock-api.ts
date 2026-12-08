@@ -1,4 +1,5 @@
 import type { InternalApiComponents, InternalApiOperations } from '@blackbox/api-client/internal';
+import type { parsePublicationDetail } from './item-publication-schema';
 import { extractSafeProblemDetail } from './problem-details';
 
 export type InternalVariantSummary = InternalApiComponents['schemas']['InternalVariantSummary'];
@@ -22,7 +23,7 @@ export type CatalogPriceDetail = InternalApiComponents['schemas']['CatalogPriceD
 export type CatalogSellingDetail = InternalApiComponents['schemas']['CatalogSellingDetail'];
 export type CatalogPriceInitializeCommand =
   InternalApiOperations['initializeCatalogPrice']['requestBody']['content']['application/json'];
-export type CatalogItemPublishDetail = InternalApiComponents['schemas']['CatalogItemPublishDetail'];
+export type CatalogItemPublishDetail = ReturnType<typeof parsePublicationDetail>;
 export type CatalogItemPublishCommand =
   InternalApiOperations['publishCatalogItem']['requestBody']['content']['application/json'];
 export type CatalogSetupCommand =
@@ -110,8 +111,9 @@ export function createInternalStockApi({ backendBaseUrl = '', fetcher = fetch }:
     ) {
       return fetchJson<InternalApiComponents['schemas']['InventoryPage']>('/api/internal/inventory', undefined, query);
     },
-    readPublication(variantId: string) {
-      return fetchJson<CatalogItemPublishDetail>(`/api/internal/variants/${encodeURIComponent(variantId)}/publication`);
+    async readPublication(variantId: string): Promise<CatalogItemPublishDetail> {
+      const body = await fetchJson<unknown>(`/api/internal/variants/${encodeURIComponent(variantId)}/publication`);
+      return (await import('./item-publication-schema')).parsePublicationDetail(body);
     },
     publishItem(variantId: string, body: CatalogItemPublishCommand) {
       return fetchJson<InternalApiComponents['schemas']['CatalogItemPublishResult']>(

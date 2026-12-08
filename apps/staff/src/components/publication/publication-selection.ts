@@ -29,12 +29,12 @@ const selectionSchema = z
     z.object({
       collection: z.string().refine(isCmsCollection),
       recordId: z.string().min(1),
-      expectedRevision: z.string().min(1),
       title: z.string(),
     }),
   )
   .max(20);
-export type PublicationSelectionItem = SelectedPublicationRecord & { title: string };
+/** A ticked change; its reviewed revision comes from the review, never from the selection. */
+export type PublicationSelectionItem = Pick<SelectedPublicationRecord, 'collection' | 'recordId'> & { title: string };
 const selectionKey = (base: string) => `blackbox-website-review:${base}`;
 export function readSelection(base: string): PublicationSelectionItem[] {
   const legacy = `blackbox-content-publication-selection:${base}`;

@@ -6,12 +6,15 @@ import { Checkbox } from '../ui/checkbox';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '../ui/item';
 import { Spinner } from '../ui/spinner';
 import { describePrice, shopIntent, type ItemCommerceState, type ItemPublicationStep } from '../../lib/item-commerce';
+import type { RefusalAction } from './publication-refusal';
 
 /** A settled step always explains its outcome; a running step may report progress. */
 export type StepStatus =
   | { status: 'waiting' }
   | { status: 'running'; message?: string }
-  | { status: 'done' | 'failed' | 'review'; message: string };
+  | { status: 'done' | 'review'; message: string }
+  /** A failed step names its one way forward; absent means Retry. */
+  | { status: 'failed'; message: string; action?: RefusalAction | null };
 export type ItemStepState = { step: ItemPublicationStep } & StepStatus;
 
 // The "What goes live" list of the item publish review.

@@ -1,6 +1,7 @@
 // Public API of the cms-runtime module: only what the combined Worker (cms-worker.ts) consumes.
 export { handleBandcampResolution, bandcampResolutionPath } from './bandcamp-resolution';
 export { readStaffWorkspace, type StaffSnapshotCache } from './staff-workspace';
+export { writeStaffLinkOrder } from './staff-link-order';
 export { readPriceDrafts } from './price-drafts';
 export {
   readReleaseCatalogNumbers,
@@ -21,7 +22,13 @@ export {
 export { previewDestination, selectPreviewContent } from './preview-selection';
 export { privatePreviewHeaders, renderPreviewPage } from './preview-response';
 export { previewDiagnosticsPath, reportPreviewFailure } from './preview-diagnostics';
-export { reviewPublication, PublicationReviewConflict, publicationPublicUrl } from './publication-review';
+export {
+  InvalidPublication,
+  reviewPublication,
+  PublicationReviewConflict,
+  publicationPublicUrl,
+} from './publication-review';
+export { hasPendingPublication } from './publication-journal';
 export { handleLocalPublicationRequest, localPublicationRoot } from './local-publication-routes';
 export {
   handlePublicationRequest,
@@ -31,8 +38,8 @@ export {
 } from './publication-routes';
 export {
   acceptSelectedPublication,
-  InvalidPublication,
   processRuntimePublication,
+  readNextRuntimePublication,
   selectedPublicationSchema,
 } from './runtime-publication';
 export { handleItemArtwork, itemArtworkPath, publishedMediaPath, servePublishedMedia } from './item-artwork';

@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { pendingChangeSchema, pendingCountSchema, recordProgress, stocktakeSchema, type Stocktake } from './stocktake';
+import {
+  pendingChangeSchema,
+  pendingCountSchema,
+  pendingForOtherItem,
+  recordProgress,
+  stocktakeSchema,
+  type Stocktake,
+} from './stocktake';
+
+it('flags a retained count or change for another item than the opened one on the Stock page', () => {
+  expect(pendingForOtherItem('first', [null, { variantId: 'other-item' }])).toBe(true);
+  expect(pendingForOtherItem('first', [{ variantId: 'other-item' }, null])).toBe(true);
+  expect(pendingForOtherItem('first', [null, { variantId: 'first' }])).toBe(false);
+  // Without an opened item the page resumes the retained update itself.
+  expect(pendingForOtherItem(null, [null, { variantId: 'other-item' }])).toBe(false);
+});
 
 describe('stocktake progress', () => {
   it('retains a fixed sequence, advances once and replaces a skipped result when confirmed', () => {

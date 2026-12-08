@@ -30,6 +30,7 @@ test('native partial updates require explicit null to clear a saved physical con
         timezone: 'UTC',
         fields: [],
         urlFields: [],
+        mediaFields: [],
         writableFieldSlugs: new Set(['product_condition', 'title']),
       }),
     ],

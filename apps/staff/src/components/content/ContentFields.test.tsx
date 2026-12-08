@@ -79,11 +79,11 @@ test('partner rows add, edit, reorder and remove without replacing other release
   expect([...initial.matchAll(/data-editor-card="(\w+)"/g)].map((match) => match[1])).toEqual([
     'basics',
     'artwork',
-    'formats',
+    'text',
     'listening',
     'tracklist',
     'credits',
-    'text',
+    'formats',
     'home',
     'safety',
   ]);
@@ -180,7 +180,7 @@ test('Releases order is automatic until staff fix a position, and edits only the
   expect(html).toContain('Releases order');
   expect(html).toContain('Not on Home · automatic order');
   // Release stage describes the music only; physical copies belong to Selling.
-  expect(html).toContain('Upcoming means the music is not out yet. Physical copies are managed in Selling.');
+  expect(html).toContain('Upcoming means the music is not out yet. Set the price here and copies in Stock.');
   const segment = (label: string) => controls.segments.find((props) => props.label === label)!;
   expect(segment('Release stage').value).toBe('upcoming');
   expect(segment('Order').value).toBe('automatic');

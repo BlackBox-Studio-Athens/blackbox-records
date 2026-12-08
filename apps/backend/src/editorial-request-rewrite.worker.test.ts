@@ -1,9 +1,12 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import type * as CloudflareWorkers from 'cloudflare:workers';
+import { createRequestScopedDb } from '@emdash-cms/cloudflare/db/d1';
 import { SchemaRegistry } from 'emdash';
-import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { runMigrations } from 'emdash/db';
+import type { EmDashRuntime } from 'emdash/middleware';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
-const { forward } = vi.hoisted(() => ({ forward: vi.fn() }));
+const { forward, nativeDb } = vi.hoisted(() => ({ forward: vi.fn(), nativeDb: vi.fn<() => EmDashRuntime['db']>() }));
 vi.mock('cloudflare:workers', async (importOriginal) => ({
   ...(await importOriginal<typeof CloudflareWorkers>()),
   // Reuse the checkpoint constructor fixture; Request and Headers remain native workerd APIs.
@@ -22,15 +25,101 @@ vi.mock('astro/fetch', () => ({
 }));
 vi.mock('@astrojs/cloudflare/fetch', () => ({ cf: forward, finalize: vi.fn() }));
 vi.mock('emdash/middleware', () => ({
-  withEmDashRuntime: (callback: (runtime: { db: unknown }) => unknown) => callback({ db: {} }),
+  withEmDashRuntime: (callback: (runtime: Pick<EmDashRuntime, 'db'>) => unknown) => callback({ db: nativeDb() }),
 }));
 
 import { CmsRuntime } from './cms-worker';
 
 beforeAll(async () => {
   await applyD1Migrations(env.TEST_CMS_DB, env.TEST_CMS_MIGRATIONS);
+  const scoped = createRequestScopedDb({
+    config: { binding: 'TEST_CMS_DB', session: 'primary-first' },
+    isAuthenticated: true,
+    isWrite: true,
+    cookies: { get: () => undefined, set: () => undefined },
+    url: new URL('http://127.0.0.1'),
+  });
+  if (!scoped) throw new Error('Native D1 adapter unavailable');
+  nativeDb.mockReturnValue(scoped.db);
+  await runMigrations(scoped.db);
+  const registry = new SchemaRegistry(scoped.db);
+  await registry.createCollection({ slug: 'releases', label: 'Releases', routable: false, supports: ['drafts'] });
+  await registry.createField('releases', {
+    slug: 'artist',
+    label: 'Artist',
+    type: 'reference',
+    validation: { relation: 'release-artists' },
+  });
 });
-afterEach(() => vi.restoreAllMocks());
+afterAll(() => nativeDb()?.destroy());
+
+it('requires the Staff mutation headers before reading a link order', async () => {
+  const runtime = new CmsRuntime(
+    {} as DurableObjectState,
+    { ...env, CMS_DB: env.TEST_CMS_DB } as unknown as ConstructorParameters<typeof CmsRuntime>[1],
+  );
+  const request = (headers: Record<string, string>) =>
+    runtime.fetch(
+      new Request('http://127.0.0.1/_emdash/api/blackbox/link-order', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ collection: 'settings', entries: [] }),
+      }),
+    );
+  expect((await request({ Origin: 'http://127.0.0.1' })).status).toBe(403);
+  expect((await request({ Origin: 'http://other.invalid', 'X-EmDash-Request': '1' })).status).toBe(403);
+  const response = await request({ Origin: 'http://127.0.0.1', 'X-EmDash-Request': '1' });
+  expect(response.status).toBe(400);
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+});
+
+it.each([null, 'batch'])('guards record edits for both pending journal row shapes (%s)', async (shape) => {
+  const id = crypto.randomUUID();
+  await env.TEST_CMS_DB.prepare(
+    "INSERT INTO revisions (id, collection, entry_id, data) VALUES (?, 'releases', 'pending-release', '{}')",
+  )
+    .bind(id)
+    .run();
+  await env.TEST_CMS_DB.prepare(
+    `INSERT INTO _blackbox_publications
+      (id, environment, actor_email, requested_revision, requested_at, request_json)
+      VALUES (?, 'local', 'editor@example.com', ?, ?, ?)`,
+  )
+    .bind(
+      id,
+      id,
+      Date.now(),
+      shape &&
+        JSON.stringify({
+          records: [{ collection: 'releases', recordId: 'pending-release' }],
+        }),
+    )
+    .run();
+  try {
+    const runtime = new CmsRuntime(
+      {} as DurableObjectState,
+      { ...env, CMS_DB: env.TEST_CMS_DB } as unknown as ConstructorParameters<typeof CmsRuntime>[1],
+    );
+    const save = () =>
+      runtime.fetch(
+        new Request('http://127.0.0.1/_emdash/api/content/releases/pending-release', {
+          method: 'PUT',
+          headers: { Origin: 'http://127.0.0.1', 'X-EmDash-Request': '1', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ _rev: 'version-1', data: { title: 'Edited title' } }),
+        }),
+      );
+    const response = await save();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'publication_in_progress' });
+    await env.TEST_CMS_DB.prepare('UPDATE _blackbox_publications SET ci_run_id = ? WHERE id = ?')
+      .bind('legacy-ci', id)
+      .run();
+    forward.mockReset().mockResolvedValueOnce(Response.json({ saved: true }));
+    expect((await save()).status).toBe(200);
+  } finally {
+    await env.TEST_CMS_DB.prepare('DELETE FROM _blackbox_publications WHERE id = ?').bind(id).run();
+  }
+});
 
 it.each([
   {
@@ -57,22 +146,7 @@ it.each([
 ])(
   'forwards native $method $path with rewritten JSON and retained request identity',
   async ({ method, path, payload, expected }) => {
-    const getField = vi.spyOn(SchemaRegistry.prototype, 'getField').mockResolvedValue({
-      id: 'release-artist-field',
-      collectionId: 'releases',
-      slug: 'artist',
-      label: 'Artist',
-      type: 'reference',
-      columnType: 'TEXT',
-      required: false,
-      unique: false,
-      validation: { relation: 'release-artists' },
-      sortOrder: 0,
-      searchable: false,
-      indexed: false,
-      translatable: true,
-      createdAt: '2026-09-01T00:00:00.000Z',
-    });
+    nativeDb.mockClear();
     forward.mockReset().mockImplementation(async ({ request }: { request: Request }) =>
       Response.json({
         method: request.method,
@@ -112,7 +186,7 @@ it.each([
       body: JSON.stringify(expected),
     });
     expect(request.headers.get('Content-Length')).toBe(headers['Content-Length']);
-    if (path.includes('/releases/')) expect(getField).toHaveBeenCalledExactlyOnceWith('releases', 'artist');
-    else expect(getField).not.toHaveBeenCalled();
+    if (path.includes('/releases/')) expect(nativeDb).toHaveBeenCalled();
+    else expect(nativeDb).not.toHaveBeenCalled();
   },
 );

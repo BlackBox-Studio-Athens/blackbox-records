@@ -36,6 +36,32 @@ describe('buildInternalStockApiUrl', () => {
 });
 
 describe('createInternalStockApi', () => {
+  it('requires failure time on the failed publication status only', async () => {
+    const detail = {
+      expectedRevision: 1,
+      cmsRevision: 'rev',
+      requiresLiveConfirmation: false,
+      title: 'Release',
+      collection: 'releases',
+      cmsSourceId: 'release-1',
+      availability: 'published',
+      pending: null,
+      operationStatus: 'pending',
+      startedAt: 100,
+    };
+    const failed = { ...detail, publicationStatus: 'failed', failedAt: 200 };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(failed))
+      .mockResolvedValueOnce(Response.json({ ...detail, publicationStatus: 'failed' }))
+      .mockResolvedValueOnce(Response.json({ ...failed, publicationStatus: 'live' }));
+    const api = createInternalStockApi({ fetcher });
+
+    await expect(api.readPublication(variant.variantId)).resolves.toEqual(failed);
+    await expect(api.readPublication(variant.variantId)).rejects.toThrow('could not read the publication status');
+    await expect(api.readPublication(variant.variantId)).rejects.toThrow('could not read the publication status');
+  });
+
   it('uses the injected fetcher with operator request defaults', async () => {
     const fetcher = vi.fn(
       async () =>

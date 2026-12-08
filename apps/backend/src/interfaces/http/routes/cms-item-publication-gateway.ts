@@ -96,7 +96,11 @@ export function createCmsItemPublicationGateway(cms: Pick<Fetcher, 'fetch'>, ope
     },
     async readPublication(id: string) {
       return z
-        .object({ id: z.literal(id), status: z.enum(['pending', 'live', 'failed']) })
+        .object({
+          id: z.literal(id),
+          status: z.enum(['pending', 'live', 'failed']),
+          completedAt: z.int().nonnegative().optional(),
+        })
         .parse(await request('/_emdash/api/blackbox/publications/' + encodeURIComponent(id)));
     },
     async read(record: RuntimeCatalogRecord) {
@@ -158,7 +162,11 @@ export function createCmsItemPublicationGateway(cms: Pick<Fetcher, 'fetch'>, ope
       sourceFingerprint: string;
     }>;
     read: (record: RuntimeCatalogRecord) => Promise<unknown>;
-    readPublication: (id: string) => Promise<{ id: string; status: 'pending' | 'live' | 'failed' }>;
+    readPublication: (id: string) => Promise<{
+      id: string;
+      status: 'pending' | 'live' | 'failed';
+      completedAt?: number | undefined;
+    }>;
   };
   return gateway;
 }

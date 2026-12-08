@@ -379,3 +379,17 @@ export function followStaffHistory(restore: () => void, guard?: () => boolean | 
     window.removeEventListener('staff:navigation', remember);
   };
 }
+
+/** The open entry's name for the shell breadcrumb, such as Catalog / Releases / Lotus. */
+export const staffEntryNameEvent = 'staff:entry-name';
+let entryName: string | null = null;
+
+/** Names the entry open on this page, or null when none is open. */
+export function announceStaffEntry(name: string | null) {
+  if (entryName === name) return;
+  entryName = name;
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(staffEntryNameEvent, { detail: name }));
+}
+
+/** The last announced entry name, for a shell that hydrates after the editor. */
+export const staffEntryName = () => entryName;

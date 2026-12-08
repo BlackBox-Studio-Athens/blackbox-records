@@ -1,6 +1,24 @@
 import { z } from 'zod';
 import { isCmsCollection } from './emdash-content';
 
+export const publicationRejectionCodes = [
+  'publication_conflict',
+  'publication_forbidden',
+  'publication_unavailable',
+  'publication_baseline_missing',
+  'invalid_publication_request',
+  'incomplete_drafts',
+  'entry_already_updating',
+  'website_changed',
+  'selected_draft_changed',
+  'publication_request_conflict',
+  'publication_dependency_required',
+  'no_publishable_changes',
+  'publication_selection_unavailable',
+  'publication_selection_too_large',
+] as const;
+export type PublicationRejectionCode = (typeof publicationRejectionCodes)[number];
+
 export const publicationRecordSchema = z
   .object({
     collection: z.string().refine((value): boolean => isCmsCollection(value)),

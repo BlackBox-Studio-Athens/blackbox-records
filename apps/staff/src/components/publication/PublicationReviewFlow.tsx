@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { CheckCircle2, CircleAlert, ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react';
+import { CheckCircle2, CircleAlert, ArrowLeft, ArrowRight, Clock3, RefreshCw } from 'lucide-react';
 import type { PublicationReview, PublicationReviewInput } from '@blackbox/content-model';
 import { changedPublicationFields } from '@blackbox/content-model';
 import { Button } from '../ui/button';
@@ -8,42 +8,24 @@ import { Skeleton } from '../ui/skeleton';
 import ContentPreview from './ContentPreview';
 import PublicationComparison from './PublicationComparison';
 import { type ContentSection } from '../../lib/content-sections';
-import { usePublicationPolling } from './PublicationStatus';
+import { readPublicationReview, publicationStage } from '../../lib/backend/content-publication-api';
 import {
-  readPublicationReview,
-  readPublicationStatus,
-  publishSavedContent,
-  publicationStage,
-  type ContentPublication,
-} from '../../lib/backend/content-publication-api';
-import { EditorialApiError } from '../../lib/backend/editorial-api';
-import { createInternalStockApi } from '../../lib/backend/internal-stock-api';
-import {
-  applyPriceDraft,
-  describePrice,
   itemPublicationCommerce,
   planItemPublication,
   shopIntent,
-  readItemPublication,
-  startItemPublication,
   type ItemCommerceState,
 } from '../../lib/item-commerce';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '../ui/empty';
 import { Checkbox } from '../ui/checkbox';
-import { ItemChangeRows, ItemPublishProgress, type ItemStepState, type StepStatus } from './ItemChanges';
-import { pendingPublicationKey, restorePublication } from './publication-selection';
+import { ItemChangeRows, ItemPublishProgress, type ItemStepState } from './ItemChanges';
+import { restorePublication } from './publication-selection';
+import { publicationRefusal, refusalActionLabel, type RefusalAction } from './publication-refusal';
+import { publicationPreviewDestination, retainedRequest } from './review-phase';
+import { forgetPublication, readSellingRuns, runItemSteps, saveSellingRuns, type ItemRun } from './publication-run';
+import { itemRunDeps, useContentPublication } from './use-content-publication';
 
 const entryKey = (entry?: { collection: string; recordId: string }) =>
   entry ? `${entry.collection}/${entry.recordId}` : '';
-
-export function publicationPreviewDestination(review: PublicationReview, activeEntry: string) {
-  const destinations = review.destinations?.length ? review.destinations : review.entries;
-  const selected = review.entries.find((entry) => entryKey(entry) === activeEntry);
-  if (!selected) return destinations[0];
-  if (['navigation', 'socials', 'settings', 'newsletter'].includes(selected.collection))
-    return destinations.find((entry) => entry.collection === 'home') ?? destinations[0];
-  return destinations.find((entry) => entryKey(entry) === activeEntry) ?? destinations[0];
-}
 
 export function directPublicationSelection(review: PublicationReview) {
   if (
@@ -62,97 +44,85 @@ export function directPublicationSelection(review: PublicationReview) {
   };
 }
 
-export function PublicationSteps({ step }: { step: number }) {
-  return (
-    <ol className="publication-steps" aria-label="Publication progress">
-      {['Select', 'Review', 'Publish'].map((label, index) => (
-        <li key={label} aria-current={index + 1 === step ? 'step' : undefined}>
-          <span>{index + 1 < step ? <CheckCircle2 aria-label="Complete" /> : index + 1}</span>
-          {label}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
+/** The review of one entry, opened from its editor or from item setup. `/review/` has its own page. */
 export default function PublicationReviewFlow({
   base,
   records: initialRecords,
   intent = 'review',
-  individual = false,
   commerce: itemCommerce,
   onBack,
   onPublished,
-  onReviewed,
 }: {
   base: string;
   records: PublicationReviewInput['records'];
   intent?: 'review' | 'publish';
-  individual?: boolean;
   /** Selling state of a catalog item; its price draft and shop checkout publish in the same run. */
   commerce?: ItemCommerceState;
   onBack(): void;
   onPublished?(records: PublicationReviewInput['records']): void;
-  onReviewed?(review: PublicationReview): void;
 }) {
   const [records, setRecords] = useState(initialRecords);
   const [review, setReview] = useState<PublicationReview | null>(null);
   const commerce = itemPublicationCommerce(review, itemCommerce);
-  const [pending, setPending] = useState<ReturnType<typeof restorePublication>>(null);
-  const [operation, setOperation] = useState<ContentPublication | null>(null);
+  const { phase, phaseRef, dispatch, send, polling } = useContentPublication(
+    base,
+    intent === 'publish' ? { kind: 'preparing' } : { kind: 'reviewing', stale: false },
+    (published) => onPublishedRef.current?.(published.records),
+  );
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [recoveryError, setRecoveryError] = useState('');
-  const [stale, setStale] = useState(false);
+  // An edit or reconnect during a direct read must stop the automatic submit.
   const staleRef = useRef(false);
-  const [previewState, setPreviewState] = useState<'loading' | 'ready' | 'failed'>('loading');
-  const [previewStateKey, setPreviewStateKey] = useState('');
   const [activeEntry, setActiveEntry] = useState('');
   const [tab, setTab] = useState('changes');
   const [wide, setWide] = useState(false);
-  const [directPreparing, setDirectPreparing] = useState(intent === 'publish');
   const lock = useRef(false);
+  const mounted = useRef(true);
   const sequence = useRef(0);
-  const directIntent = useRef(intent === 'publish');
   const heading = useRef<HTMLHeadingElement>(null);
-  const completed = useRef('');
   const tabId = useId();
   const onPublishedRef = useRef(onPublished);
   onPublishedRef.current = onPublished;
   const [putOnSale, setPutOnSale] = useState(false);
   const [liveConfirmed, setLiveConfirmed] = useState(false);
-  const [steps, setSteps] = useState<ItemStepState[] | null>(null);
-  const stepsRef = useRef<ItemStepState[] | null>(null);
-  const [itemPollingKey, setItemPollingKey] = useState('');
+  // The item's steps are kept under its record, so a reload shows and resumes them with the same identities.
+  // Declared before every initializer that reads it: a later `const` is not yet initialized during the first render.
+  const itemKey = `${initialRecords[0]?.collection}/${initialRecords[0]?.recordId}`;
+  const [keptRun] = useState<ItemRun | null>(() => readSellingRuns(base, 'editor')[itemKey] ?? null);
+  const [steps, setSteps] = useState<ItemStepState[] | null>(keptRun?.steps ?? null);
+  const itemRun = useRef<ItemRun | null>(keptRun);
+  // A failed or reviewed step waits for the member's Retry; only an interrupted run resumes by itself.
+  const resumeItem = useRef(
+    !!keptRun?.steps.some((state) => state.status === 'running' || state.status === 'waiting') &&
+      !keptRun.steps.some((state) => state.status === 'failed' || state.status === 'review'),
+  );
+  const websitePublished = useRef(false);
   const itemCompleted = useRef(false);
   const confirmId = useId();
+  const request = retainedRequest(phase);
+  const pending = phase.kind === 'publishing' || phase.kind === 'published' || phase.kind === 'failed';
+  const operation = 'operation' in phase ? phase.operation : null;
 
-  async function loadReview(selected = records, direct = false) {
-    if (lock.current) return;
+  async function loadReview(selected = records, direct = false): Promise<PublicationReview | null> {
+    if (lock.current) return null;
     lock.current = true;
     setBusy(true);
-    setError('');
     staleRef.current = false;
-    setStale(false);
-    const request = ++sequence.current;
+    const read = ++sequence.current;
     let publishing = false;
     try {
       const next = await readPublicationReview(base, {
         records: direct ? selected : selected.map(({ collection, recordId }) => ({ collection, recordId })),
       });
-      if (request !== sequence.current) return;
+      if (read !== sequence.current) return null;
       setReview(next);
-      onReviewed?.(next);
       setRecords(next.entries);
       const active = next.entries.some((entry) => entryKey(entry) === activeEntry)
         ? activeEntry
         : entryKey(next.entries[0]);
       setActiveEntry(active);
-      setPreviewState('loading');
-      setPreviewStateKey('');
+      dispatch({ type: 'reviewed' });
       heading.current?.focus();
       if (direct) {
-        setDirectPreparing(false);
         const selection =
           selected.every((record) => record.expectedRevision) && !staleRef.current
             ? directPublicationSelection(next)
@@ -162,77 +132,43 @@ export default function PublicationReviewFlow({
           void publish(selection, true);
         }
       }
+      return next;
     } catch (error) {
-      if (direct) setDirectPreparing(false);
-      if (request === sequence.current) {
-        staleRef.current = true;
-        setStale(true);
-        setError(error instanceof Error ? error.message : 'Review unavailable.');
-      }
+      if (read === sequence.current) dispatch({ type: 'refused', refusal: publicationRefusal(error) });
+      return null;
     } finally {
       if (!publishing) {
         lock.current = false;
-        if (request === sequence.current) setBusy(false);
+        if (read === sequence.current) setBusy(false);
       }
     }
   }
-  function settle(result: ContentPublication, request = pending) {
-    setOperation(result);
-    setError('');
-    if (result.status === 'live' && completed.current !== result.id) {
-      completed.current = result.id;
-      localStorage.removeItem(pendingPublicationKey(base));
-      window.dispatchEvent(new Event('staff:editorial-change'));
-      onPublishedRef.current?.(request?.records ?? []);
-    }
-  }
-  async function status() {
-    if (!pending) return;
-    try {
-      const result = await readPublicationStatus(base, pending.id);
-      if (result) settle(result);
-      setError(result ? '' : 'Request not found yet. Retry sends the same publication, not a second update.');
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Update not confirmed.');
-    }
-  }
-  const polling = usePublicationPolling(
-    pending && operation?.status !== 'live' && operation?.status !== 'failed' ? pending.id : '',
-    status,
-  );
   useEffect(() => {
+    mounted.current = true;
     const media = matchMedia('(min-width: 1280px)');
     const update = () => setWide(media.matches);
     update();
     media.addEventListener('change', update);
     try {
       const retained = restorePublication(base);
-      if (retained) {
-        directIntent.current = false;
-        setDirectPreparing(false);
-        setPending(retained);
-      } else {
-        const direct = directIntent.current;
-        directIntent.current = false;
-        void loadReview(initialRecords, direct);
-      }
+      if (retained) dispatch({ type: 'submitted', request: retained });
+      else void loadReview(initialRecords, intent === 'publish');
     } catch (error) {
-      directIntent.current = false;
-      setDirectPreparing(false);
-      setRecoveryError(error instanceof Error ? error.message : 'Saved publication unavailable. Check history.');
+      dispatch({
+        type: 'lost',
+        message: error instanceof Error ? error.message : 'Saved publication unavailable. Check history.',
+      });
     }
     return () => {
+      mounted.current = false;
       media.removeEventListener('change', update);
     };
   }, [base]);
   useEffect(() => {
-    if (pending) void status();
-  }, [pending?.id]);
-  useEffect(() => {
     const markStale = () => {
-      if (!pending && document.visibilityState === 'visible') {
+      if (!retainedRequest(phaseRef.current) && document.visibilityState === 'visible') {
         staleRef.current = true;
-        setStale(true);
+        dispatch({ type: 'stale' });
       }
     };
     window.addEventListener('online', markStale);
@@ -241,13 +177,14 @@ export default function PublicationReviewFlow({
       window.removeEventListener('online', markStale);
       window.removeEventListener('staff:editorial-change', markStale);
     };
-  }, [pending]);
+  }, []);
 
   const reviewHasChanges = Boolean(review?.entries.some((entry) => changedPublicationFields(entry).length > 0));
+  const reviewOpen = phase.kind === 'reviewing' && !phase.stale;
   const blocked =
     !review ||
     !reviewHasChanges ||
-    stale ||
+    !reviewOpen ||
     review.dependencies.length > 0 ||
     review.entries.some((e) => e.issues.length);
   const reviewedSelection = review
@@ -262,35 +199,15 @@ export default function PublicationReviewFlow({
     : undefined;
 
   async function publish(selection = reviewedSelection, ownsLock = false): Promise<boolean> {
-    if ((!ownsLock && lock.current) || recoveryError || (!pending && (ownsLock ? !selection : blocked))) return false;
+    const current = retainedRequest(phaseRef.current);
+    if ((!ownsLock && lock.current) || phaseRef.current.kind === 'lost') return false;
+    if (!current && (ownsLock ? !selection : blocked)) return false;
     if (!ownsLock) {
       lock.current = true;
       setBusy(true);
     }
-    setError('');
     try {
-      const retained = !pending ? restorePublication(base) : null;
-      if (retained) {
-        setPending(retained);
-        throw new Error('Another publication is retained. Check its status before starting this update.');
-      }
-      const input = pending ?? {
-        id: crypto.randomUUID(),
-        ...selection!,
-      };
-      localStorage.setItem(pendingPublicationKey(base), JSON.stringify(input));
-      setPending(input);
-      settle(await publishSavedContent(base, input), input);
-      return true;
-    } catch (error) {
-      if (error instanceof EditorialApiError && [400, 409].includes(error.status)) {
-        localStorage.removeItem(pendingPublicationKey(base));
-        setPending(null);
-        staleRef.current = true;
-        setStale(true);
-      }
-      setError(error instanceof Error ? error.message : 'Update not confirmed. Check status.');
-      return false;
+      return await send(current ?? { id: crypto.randomUUID(), ...selection! });
     } finally {
       lock.current = false;
       setBusy(false);
@@ -307,7 +224,7 @@ export default function PublicationReviewFlow({
     : [];
   const commerceBlocked =
     !review ||
-    stale ||
+    !reviewOpen ||
     review.dependencies.length > 0 ||
     review.entries.some((entry) => entry.issues.length) ||
     !plan.length ||
@@ -316,145 +233,98 @@ export default function PublicationReviewFlow({
     (commerce?.priceDraft ? 1 : 0) +
     (reviewHasChanges ? (review?.entries.length ?? 0) : 0) +
     (putOnSale && !reviewHasChanges ? 1 : 0);
-  function updateStep(step: ItemStepState['step'], status: StepStatus) {
-    const next = (stepsRef.current ?? []).map((state): ItemStepState =>
-      state.step === step ? { step, ...status } : state,
-    );
-    stepsRef.current = next;
-    setSteps(next);
-  }
 
-  // One Publish changes run: each step keeps its own retained identity, so Retry resumes only unfinished work.
+  // One Publish changes run: each step keeps its own identity, so Retry resumes only unfinished work.
   async function publishItem() {
-    if (!commerce || lock.current) return;
-    const previous = stepsRef.current;
-    const start: ItemStepState[] = previous?.some((state) => state.status !== 'done')
-      ? previous.map((state) => (state.status === 'done' ? state : { step: state.step, status: 'waiting' }))
-      : plan.map((step) => ({ step, status: 'waiting' }));
-    stepsRef.current = start;
-    setSteps(start);
-    setError('');
+    if (!commerce || !reviewedSelection || lock.current) return;
+    const previous = itemRun.current;
+    const start: ItemRun =
+      previous && previous.steps.some((state) => state.status !== 'done')
+        ? previous
+        : {
+            title: '',
+            commerce,
+            records: reviewedSelection.records,
+            steps: plan.map((step) => ({ step, status: 'waiting' })),
+            contentRequest: null,
+          };
+    lock.current = true;
+    setBusy(true);
     itemCompleted.current = false;
     heading.current?.focus();
-    const api = createInternalStockApi({ backendBaseUrl: base });
-    let running: ItemStepState['step'] | null = null;
+    const keep = (run: ItemRun | null) => {
+      const stored = readSellingRuns(base, 'editor');
+      if (run && run.steps.some((state) => state.status !== 'done')) stored[itemKey] = run;
+      else delete stored[itemKey];
+      saveSellingRuns(base, stored, 'editor');
+    };
     try {
-      for (const { step, status } of start) {
-        if (status === 'done') continue;
-        running = step;
-        updateStep(step, { status: 'running' });
-        if (step === 'price') {
-          lock.current = true;
-          setBusy(true);
-          const result = await applyPriceDraft(base, api, commerce.variantId, commerce.priceDraft!);
-          if (result !== 'completed') {
-            updateStep(step, {
-              status: result === 'needs_review' ? 'review' : 'failed',
-              message:
-                result === 'needs_review'
-                  ? 'Ask a label administrator to review this price change.'
-                  : 'Price change not confirmed yet. Retry sends the same change.',
-            });
-            return;
+      const finished = await runItemSteps(
+        start,
+        itemRunDeps(base, () => mounted.current),
+        (run) => {
+          itemRun.current = run;
+          keep(run);
+          if (mounted.current) setSteps(run.steps);
+          // The editor refreshes as soon as the website shows the change, even if a later shop step fails.
+          const website = run.steps.find((state) => state.step === 'content' || state.step === 'item');
+          if (website?.status === 'done' && !websitePublished.current) {
+            websitePublished.current = true;
+            onPublishedRef.current?.(records);
           }
-          updateStep(step, {
-            status: 'done',
-            message: `${describePrice(commerce.priceDraft!.price)} is live in the shop.`,
-          });
-          window.dispatchEvent(new Event('staff:editorial-change'));
-        } else if (step === 'content') {
-          lock.current = false;
-          if (!(await publish(reviewedSelection, true))) {
-            updateStep(step, { status: 'failed', message: 'The website update was not accepted.' });
-            return;
-          }
-          // The item step publishes the same record again; it waits until this publication is live.
-          updateStep(step, { status: 'running', message: 'Updating the website…' });
-          return;
-        } else {
-          lock.current = true;
-          setBusy(true);
-          const result = await startItemPublication(base, api, commerce.variantId);
-          if (result === 'live')
-            updateStep(step, { status: 'done', message: 'The website and shop checkout are live.' });
-          else if (result === 'pending') {
-            updateStep(step, { status: 'running', message: 'Updating the website and shop checkout…' });
-            setItemPollingKey(commerce.variantId);
-          } else {
-            updateStep(step, {
-              status: result === 'needs_review' ? 'review' : 'failed',
-              message:
-                result === 'needs_review'
-                  ? 'Ask a label administrator to review this shop update.'
-                  : 'The website update failed. Retry uses the same saved content.',
-            });
-            return;
-          }
-        }
-      }
-    } catch (error) {
-      if (running)
-        updateStep(running, {
-          status: 'failed',
-          message: error instanceof Error ? error.message : 'Update not confirmed. Retry sends the same change.',
-        });
+        },
+      );
+      keep(finished);
     } finally {
       lock.current = false;
-      setBusy(false);
+      if (mounted.current) setBusy(false);
+      window.dispatchEvent(new Event('staff:editorial-change'));
     }
   }
-  async function checkItem() {
-    if (!commerce) return;
-    const result = await readItemPublication(
-      base,
-      createInternalStockApi({ backendBaseUrl: base }),
-      commerce.variantId,
-    );
-    if (result === 'pending') return;
-    setItemPollingKey('');
-    updateStep('item', {
-      status: result === 'live' ? 'done' : result === 'needs_review' ? 'review' : 'failed',
-      message:
-        result === 'live'
-          ? 'The website and shop checkout are live.'
-          : result === 'needs_review'
-            ? 'Ask a label administrator to review this shop update.'
-            : 'The website update failed. Retry uses the same saved content.',
-    });
-  }
-  const itemPolling = usePublicationPolling(itemPollingKey, checkItem);
+  // A reload resumes a kept item run once its review is read again.
   useEffect(() => {
-    if (!stepsRef.current?.some((state) => state.step === 'content' && state.status === 'running')) return;
-    if (operation?.status === 'live') {
-      updateStep('content', { status: 'done', message: 'The website shows the saved details.' });
-      if (stepsRef.current?.some((state) => state.step === 'item' && state.status === 'waiting')) void publishItem();
-    } else if (operation?.status === 'failed')
-      updateStep('content', {
-        status: 'failed',
-        message: operation.failureReason ?? 'The website update failed. Review the changes again.',
-      });
-  }, [operation?.status]);
+    if (!review || !commerce || !resumeItem.current) return;
+    resumeItem.current = false;
+    void publishItem();
+  }, [review, commerce]);
   const itemDone = !!steps?.length && steps.every((state) => state.status === 'done');
   useEffect(() => {
     if (!itemDone || itemCompleted.current) return;
     itemCompleted.current = true;
-    window.dispatchEvent(new Event('staff:editorial-change'));
     window.dispatchEvent(new Event('staff:item-published'));
-    onPublishedRef.current?.(records);
+    if (!websitePublished.current) onPublishedRef.current?.(records);
   }, [itemDone]);
-  function reviewAgain(saved = pending?.records ?? records) {
-    localStorage.removeItem(pendingPublicationKey(base));
-    setPending(null);
-    setOperation(null);
-    stepsRef.current = null;
+  function reviewAgain(saved = request?.records ?? records) {
+    forgetPublication(base);
+    itemRun.current = null;
+    websitePublished.current = false;
+    const stored = readSellingRuns(base, 'editor');
+    delete stored[itemKey];
+    saveSellingRuns(base, stored, 'editor');
     setSteps(null);
     setRecords(saved);
-    void loadReview(saved);
+    dispatch({ type: 'reviewed' });
+    return loadReview(saved);
+  }
+  // The member asked for it, so every available required draft joins the review.
+  async function includeDependencies() {
+    const next = await reviewAgain();
+    const needed = next?.dependencies.filter((dependency) => dependency.available) ?? [];
+    if (next && needed.length && next.entries.length + needed.length <= 20)
+      await loadReview([...next.entries, ...needed.map(({ collection, recordId }) => ({ collection, recordId }))]);
+  }
+  function act(action: RefusalAction) {
+    if (action === 'review-again') void reviewAgain();
+    else if (action === 'include-dependency') void includeDependencies();
+    else if (action === 'open-entry') onBack();
+    else if (action === 'retry') void publish();
+    else if (action === 'sign-in') location.reload();
+    else if (request) void polling.check();
+    // Without a kept request, the record page shows the entry's running update.
+    else onBack();
   }
   const preview = review ? publicationPreviewDestination(review, activeEntry) : undefined;
   const previewKey = preview ? entryKey(preview) : '';
-  const previewReady = previewState === 'ready' && previewStateKey === previewKey;
-  const previewFailed = previewState === 'failed' && previewStateKey === previewKey;
   return (
     <section className="publication-flow" aria-label="Publication review">
       <header className="publication-heading">
@@ -464,18 +334,18 @@ export default function PublicationReviewFlow({
               ? itemDone
                 ? 'Your changes are live'
                 : 'Publishing this item'
-              : directPreparing
+              : phase.kind === 'preparing'
                 ? 'Publishing this item'
                 : pending
-                  ? operation?.status === 'live'
+                  ? phase.kind === 'published'
                     ? 'Your changes are on the website'
                     : 'Website update'
                   : 'Review your changes'}
           </h1>
           <p className="text-muted-foreground">
             {steps
-              ? 'You can leave this page. Each step is kept, so a retry never publishes anything twice.'
-              : directPreparing
+              ? 'Keep this page open until the shop steps finish. Each step is kept, so a retry never publishes anything twice.'
+              : phase.kind === 'preparing'
                 ? 'Checking the saved version before publication.'
                 : pending
                   ? 'Publication status is confirmed against the public website.'
@@ -483,14 +353,31 @@ export default function PublicationReviewFlow({
           </p>
         </div>
       </header>
-      <PublicationSteps step={pending || steps ? 3 : 2} />
-      {(error || recoveryError) && (
+      {phase.kind === 'lost' && (
         <div role="alert" className="publication-issues">
           <CircleAlert aria-hidden="true" />
-          <p>{recoveryError || error}</p>
+          <p>{phase.message}</p>
         </div>
       )}
-      {stale && !pending && !steps && (
+      {phase.kind === 'refused' && (
+        <div role="alert" className="publication-issues">
+          <CircleAlert aria-hidden="true" />
+          <p>{phase.refusal.reason}</p>
+          {phase.refusal.action && (
+            <Button variant="outline" disabled={busy} onClick={() => phase.refusal.action && act(phase.refusal.action)}>
+              <RefreshCw aria-hidden="true" />
+              {refusalActionLabel[phase.refusal.action]}
+            </Button>
+          )}
+        </div>
+      )}
+      {phase.kind === 'publishing' && phase.problem && (
+        <div role="alert" className="publication-issues">
+          <CircleAlert aria-hidden="true" />
+          <p>{phase.problem}</p>
+        </div>
+      )}
+      {phase.kind === 'reviewing' && phase.stale && !steps && (
         <div className="publication-issues">
           <p>Review needs to be refreshed before publishing.</p>
           <Button variant="outline" disabled={busy} onClick={() => void loadReview()}>
@@ -501,7 +388,7 @@ export default function PublicationReviewFlow({
       )}
       {busy && !review && !pending && (
         <div role="status" className="publication-loading">
-          {directPreparing ? (
+          {phase.kind === 'preparing' ? (
             <span>Checking the saved version…</span>
           ) : (
             <>
@@ -513,7 +400,7 @@ export default function PublicationReviewFlow({
       )}
       {review && !reviewHasChanges && !busy && !pending && !commerce && (
         <div role="status" className="publication-issues">
-          <p>No publishable differences remain. Return to selection.</p>
+          <p>No publishable differences remain. Go back to editing.</p>
         </div>
       )}
       {commerce && review && !plan.length && commerce.shop !== 'ready_to_sell' && !busy && !pending && !steps && (
@@ -528,15 +415,9 @@ export default function PublicationReviewFlow({
         <div className="publication-result grid gap-4" role="status">
           <ItemPublishProgress steps={steps} busy={busy} onRetry={() => void publishItem()} />
           {steps.some((state) => state.step === 'content' && state.status === 'failed') && (
-            <Button variant="outline" disabled={busy} onClick={() => reviewAgain()}>
+            <Button variant="outline" disabled={busy} onClick={() => void reviewAgain()}>
               <RefreshCw aria-hidden="true" />
               Review changes again
-            </Button>
-          )}
-          {itemPolling.paused && (
-            <Button variant="outline" disabled={itemPolling.checking} onClick={() => void itemPolling.check()}>
-              <RefreshCw aria-hidden="true" />
-              Check status
             </Button>
           )}
           {itemDone && review && (
@@ -552,16 +433,24 @@ export default function PublicationReviewFlow({
         </div>
       ) : pending ? (
         <div className="publication-result" role="status">
-          {operation?.status === 'live' && <CheckCircle2 className="size-8 cms-state-success" aria-hidden="true" />}
+          {phase.kind === 'published' && <CheckCircle2 className="size-8 cms-state-success" aria-hidden="true" />}
           <h3>
             {polling.paused
               ? 'Update not confirmed'
-              : operation
-                ? publicationStage(operation)
-                : 'Checking publication status'}
+              : phase.kind === 'publishing' && phase.queued
+                ? 'Queued'
+                : operation
+                  ? publicationStage(operation)
+                  : 'Checking publication status'}
           </h3>
           {operation?.failureReason && <p>{operation.failureReason}</p>}
-          {operation?.status === 'live' ? (
+          {phase.kind === 'publishing' && phase.queued && (
+            <p className="flex items-center gap-2">
+              <Clock3 className="size-4" aria-hidden="true" />
+              Another update is finishing. This one starts right after it.
+            </p>
+          )}
+          {phase.kind === 'published' ? (
             <>
               <p>The selected saved versions are published. Any newer drafts remain private.</p>
               {review && (
@@ -572,20 +461,17 @@ export default function PublicationReviewFlow({
               )}
               <Button variant="outline" onClick={onBack}>
                 <ArrowLeft aria-hidden="true" />
-                {individual ? 'Back to editing' : 'Back to changes'}
+                Back to editing
               </Button>
             </>
-          ) : operation?.status === 'failed' ? (
-            <Button disabled={busy} onClick={() => reviewAgain(pending.records)}>
+          ) : phase.kind === 'failed' ? (
+            <Button disabled={busy} onClick={() => void reviewAgain(phase.request.records)}>
               <RefreshCw aria-hidden="true" />
               Review changes again
             </Button>
           ) : (
             <>
-              <p>
-                You can leave this page. This request is retained so an interrupted connection will not create a second
-                update.
-              </p>
+              <p>You can leave this page. Publishing continues.</p>
               <Button variant="outline" disabled={busy || polling.checking} onClick={() => void polling.check()}>
                 <RefreshCw aria-hidden="true" />
                 Check status
@@ -687,10 +573,6 @@ export default function PublicationReviewFlow({
                     active={wide || tab === 'preview'}
                     dirty={false}
                     valid={!blocked}
-                    onReadiness={(state) => {
-                      setPreviewState(state);
-                      setPreviewStateKey(previewKey);
-                    }}
                   />
                 )}
               </div>
@@ -715,13 +597,7 @@ export default function PublicationReviewFlow({
             <p className="text-sm text-muted-foreground">
               {commerce
                 ? `${review ? `${review.environment.toUpperCase()} website and shop` : 'Saved drafts stay private'} · Stock is not part of publishing.`
-                : `${
-                    review && !reviewHasChanges
-                      ? 'Select a saved change before publishing.'
-                      : review
-                        ? `${review.environment.toUpperCase()} website`
-                        : 'Saved drafts stay private'
-                  } · Price and stock stay unchanged.`}
+                : `${review ? `${review.environment.toUpperCase()} website` : 'Saved drafts stay private'} · Price and stock stay unchanged.`}
             </p>
             {commerce?.requiresLiveConfirmation && (plan.length > 0 || commerce.shop === 'ready_to_sell') && (
               <div className="mt-2 flex items-center gap-3 text-sm">
@@ -739,27 +615,21 @@ export default function PublicationReviewFlow({
           <div className="publication-actions">
             <Button variant="outline" disabled={busy} onClick={onBack}>
               <ArrowLeft aria-hidden="true" />
-              {individual ? 'Back to editing' : 'Back to selection'}
+              Back to editing
             </Button>
+            {/* Publish never waits for the preview; the preview stays available beside it. */}
             <Button
-              disabled={
-                busy ||
-                (commerce ? commerceBlocked : Boolean(blocked)) ||
-                Boolean(recoveryError) ||
-                ((!commerce || reviewHasChanges) && !previewReady && !previewFailed && (wide || tab === 'preview'))
-              }
+              disabled={busy || (commerce ? commerceBlocked : Boolean(blocked)) || phase.kind === 'lost'}
               onClick={() => void (commerce ? publishItem() : publish())}
             >
               <CheckCircle2 aria-hidden="true" />
               {busy
                 ? 'Checking…'
-                : (!commerce || reviewHasChanges) && !previewReady
-                  ? 'Publish without preview'
-                  : commerce
-                    ? `Publish ${changeCount === 1 ? 'change' : `${changeCount} changes`}`
-                    : review?.entries.length === 1
-                      ? 'Publish change'
-                      : `Publish ${review?.entries.length ?? 0} changes`}
+                : commerce
+                  ? `Publish ${changeCount === 1 ? 'change' : `${changeCount} changes`}`
+                  : review?.entries.length === 1
+                    ? 'Publish change'
+                    : `Publish ${review?.entries.length ?? 0} changes`}
             </Button>
           </div>
         </footer>

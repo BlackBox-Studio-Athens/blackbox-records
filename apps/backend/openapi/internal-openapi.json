@@ -2737,124 +2737,377 @@
         "additionalProperties": false
       },
       "CatalogItemPublishDetail": {
-        "type": "object",
-        "properties": {
-          "expectedRevision": {
-            "type": "integer",
-            "exclusiveMinimum": 0
-          },
-          "cmsRevision": {
-            "type": "string"
-          },
-          "requiresLiveConfirmation": {
-            "type": "boolean"
-          },
-          "title": {
-            "type": "string"
-          },
-          "collection": {
-            "type": "string",
-            "enum": [
-              "releases",
-              "distro"
-            ]
-          },
-          "cmsSourceId": {
-            "type": "string"
-          },
-          "availability": {
-            "type": "string",
-            "enum": [
-              "published",
-              "withheld",
-              "retired"
-            ]
-          },
-          "pending": {
-            "type": [
-              "object",
-              "null"
-            ],
+        "oneOf": [
+          {
+            "type": "object",
             "properties": {
-              "operationId": {
-                "type": "string",
-                "format": "uuid"
-              },
               "expectedRevision": {
                 "type": "integer",
                 "exclusiveMinimum": 0
               },
               "cmsRevision": {
+                "type": "string"
+              },
+              "requiresLiveConfirmation": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "collection": {
                 "type": "string",
-                "minLength": 1,
-                "maxLength": 512
+                "enum": [
+                  "releases",
+                  "distro"
+                ]
               },
-              "confirmLivePublication": {
-                "type": "boolean",
-                "default": false
+              "cmsSourceId": {
+                "type": "string"
               },
-              "retryPublication": {
-                "type": "boolean",
-                "default": false
+              "availability": {
+                "type": "string",
+                "enum": [
+                  "published",
+                  "withheld",
+                  "retired"
+                ]
+              },
+              "pending": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expectedRevision": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0
+                  },
+                  "cmsRevision": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "confirmLivePublication": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "retryPublication": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": [
+                  "operationId",
+                  "expectedRevision",
+                  "cmsRevision"
+                ],
+                "additionalProperties": false
+              },
+              "operationStatus": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "pending",
+                  "completed",
+                  "needs_review",
+                  null
+                ]
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ApiAction"
+                },
+                "minItems": 1
+              },
+              "links": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ApiLink"
+                },
+                "minItems": 1
+              },
+              "publicationStatus": {
+                "type": "null"
+              },
+              "startedAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
               }
             },
             "required": [
-              "operationId",
               "expectedRevision",
-              "cmsRevision"
+              "cmsRevision",
+              "requiresLiveConfirmation",
+              "title",
+              "collection",
+              "cmsSourceId",
+              "availability",
+              "pending",
+              "publicationStatus",
+              "startedAt"
             ],
             "additionalProperties": false
           },
-          "operationStatus": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "pending",
-              "completed",
-              "needs_review",
-              null
-            ]
-          },
-          "publicationStatus": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "pending",
-              "live",
-              "failed",
-              null
-            ]
-          },
-          "actions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ApiAction"
+          {
+            "type": "object",
+            "properties": {
+              "expectedRevision": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "cmsRevision": {
+                "type": "string"
+              },
+              "requiresLiveConfirmation": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "collection": {
+                "type": "string",
+                "enum": [
+                  "releases",
+                  "distro"
+                ]
+              },
+              "cmsSourceId": {
+                "type": "string"
+              },
+              "availability": {
+                "type": "string",
+                "enum": [
+                  "published",
+                  "withheld",
+                  "retired"
+                ]
+              },
+              "pending": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expectedRevision": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0
+                  },
+                  "cmsRevision": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "confirmLivePublication": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "retryPublication": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": [
+                  "operationId",
+                  "expectedRevision",
+                  "cmsRevision"
+                ],
+                "additionalProperties": false
+              },
+              "operationStatus": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "pending",
+                  "completed",
+                  "needs_review",
+                  null
+                ]
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ApiAction"
+                },
+                "minItems": 1
+              },
+              "links": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ApiLink"
+                },
+                "minItems": 1
+              },
+              "publicationStatus": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "live"
+                ]
+              },
+              "startedAt": {
+                "type": "integer",
+                "minimum": 0
+              }
             },
-            "minItems": 1
+            "required": [
+              "expectedRevision",
+              "cmsRevision",
+              "requiresLiveConfirmation",
+              "title",
+              "collection",
+              "cmsSourceId",
+              "availability",
+              "pending",
+              "publicationStatus",
+              "startedAt"
+            ],
+            "additionalProperties": false
           },
-          "links": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ApiLink"
+          {
+            "type": "object",
+            "properties": {
+              "expectedRevision": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "cmsRevision": {
+                "type": "string"
+              },
+              "requiresLiveConfirmation": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "collection": {
+                "type": "string",
+                "enum": [
+                  "releases",
+                  "distro"
+                ]
+              },
+              "cmsSourceId": {
+                "type": "string"
+              },
+              "availability": {
+                "type": "string",
+                "enum": [
+                  "published",
+                  "withheld",
+                  "retired"
+                ]
+              },
+              "pending": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expectedRevision": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0
+                  },
+                  "cmsRevision": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "confirmLivePublication": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "retryPublication": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": [
+                  "operationId",
+                  "expectedRevision",
+                  "cmsRevision"
+                ],
+                "additionalProperties": false
+              },
+              "operationStatus": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "pending",
+                  "completed",
+                  "needs_review",
+                  null
+                ]
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ApiAction"
+                },
+                "minItems": 1
+              },
+              "links": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ApiLink"
+                },
+                "minItems": 1
+              },
+              "publicationStatus": {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              },
+              "startedAt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "failedAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              }
             },
-            "minItems": 1
+            "required": [
+              "expectedRevision",
+              "cmsRevision",
+              "requiresLiveConfirmation",
+              "title",
+              "collection",
+              "cmsSourceId",
+              "availability",
+              "pending",
+              "publicationStatus",
+              "startedAt",
+              "failedAt"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "expectedRevision",
-          "cmsRevision",
-          "requiresLiveConfirmation",
-          "title",
-          "collection",
-          "cmsSourceId",
-          "availability",
-          "pending"
-        ],
-        "additionalProperties": false
+        ]
       },
       "CatalogItemPublishResult": {
         "type": "object",

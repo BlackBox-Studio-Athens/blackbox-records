@@ -1,0 +1,194 @@
+diff --git a/dist/App-CpdiRFzC.js b/dist/App-CpdiRFzC.js
+index 38cab1a..3a7aef3 100644
+--- a/dist/App-CpdiRFzC.js
++++ b/dist/App-CpdiRFzC.js
+@@ -13033,7 +13033,15 @@ function probeImageDimensions(url, errorMessage) {
+ 		image.src = url;
+ 	});
+ }
++const MediaUploadContext = React$1.createContext(null);
++function MediaUploadProvider({ upload, children }) {
++	return React$1.createElement(MediaUploadContext.Provider, { value: upload }, children);
++}
+ function MediaPickerModal({ open, onOpenChange, onSelect, multiple = false, onSelectMany, mimeTypeFilter = "image/", mimeTypeFilters, fieldId, blockType, blockVersion, title: providedTitle, confirmLabel, hideUrlInput = false, mediaKind = "image", localOnly = false }) {
++	const customUpload = React$1.useContext(MediaUploadContext);
++	const scopedUpload = customUpload ?? uploadMedia;
++	localOnly = localOnly || !!customUpload;
++	hideUrlInput = hideUrlInput || !!customUpload;
+ 	const { _: _t } = useLingui();
+ 	const queryClient = useQueryClient();
+ 	const currentUser = useCurrentUser().data;
+@@ -13102,7 +13110,7 @@ function MediaPickerModal({ open, onOpenChange, onSelect, multiple = false, onSe
+ 		const { providerId, folderId: destinationFolderId } = target;
+ 		if (providerId === "local") return {
+ 			providerId,
+-			item: withLocalMediaUrl(await uploadMedia(file, {
++			item: withLocalMediaUrl(await scopedUpload(file, {
+ 				fieldId,
+ 				blockType,
+ 				blockVersion,
+@@ -24968,6 +24976,7 @@ function imageDimension$1(value) {
+ * the content sidebar when `inline` is true.
+ */
+ function ImageDetailPanel({ attributes, onUpdate, onReplace, onDelete, onClose, inlineClassName, stickyFooter = false, inline = false }) {
++	const scopedUpload = React$1.useContext(MediaUploadContext);
+ 	const { _: _t } = useLingui();
+ 	const altInputId = React$1.useId();
+ 	const sourceInputId = React$1.useId();
+@@ -25138,7 +25147,7 @@ function ImageDetailPanel({ attributes, onUpdate, onReplace, onDelete, onClose,
+ 	];
+ 	const selectableAlignmentOptions = alignmentOptions.filter((option) => option.value !== "wide" && option.value !== "full");
+ 	const [showDeleteConfirm, setShowDeleteConfirm] = React$1.useState(false);
+-	const canEditAsset = Boolean(asset.mediaId && canonicalMediaProviderId(asset.provider) === "local");
++	const canEditAsset = !scopedUpload && Boolean(asset.mediaId && canonicalMediaProviderId(asset.provider) === "local");
+ 	const imageActions = /* @__PURE__ */ jsxs("div", {
+ 		className: "mt-3 flex flex-wrap items-center gap-2",
+ 		children: [/* @__PURE__ */ jsx(Button, {
+@@ -47826,7 +47835,8 @@ function normalizeButtonItems(items) {
+ /**
+ * Portable Text Editor Component
+ */
+-function PortableTextEditor({ value, onChange, placeholder, className, editable = true, "aria-labelledby": ariaLabelledby, pluginBlocks: externalPluginBlocks = EMPTY_PLUGIN_BLOCKS, focusMode: controlledFocusMode, onEditorReady, minimal = false, onBlockSidebarOpen, onBlockSidebarClose, variant = "boxed", onArrowUpAtStart, collaboration: collaborationProp, editorialComments }) {
++const EMPTY_DISABLED_BLOCK_COMMANDS = [];
++function PortableTextEditor({ value, onChange, placeholder, className, editable = true, "aria-labelledby": ariaLabelledby, pluginBlocks: externalPluginBlocks = EMPTY_PLUGIN_BLOCKS, focusMode: controlledFocusMode, onEditorReady, minimal = false, onBlockSidebarOpen, onBlockSidebarClose, variant = "boxed", onArrowUpAtStart, collaboration: collaborationProp, editorialComments, disabledBlockCommands = EMPTY_DISABLED_BLOCK_COMMANDS }) {
+ 	const { _: _t6 } = useLingui();
+ 	const editorialBridgeRef = React$1.useRef({});
+ 	editorialBridgeRef.current = {
+@@ -47932,8 +47942,11 @@ function PortableTextEditor({ value, onChange, placeholder, className, editable
+ 		}
+ 	}));
+ 	const queryClient = useQueryClient();
++	const scopedUpload = React$1.useContext(MediaUploadContext) ?? uploadMedia;
++	const scopedUploadRef = React$1.useRef(scopedUpload);
++	scopedUploadRef.current = scopedUpload;
+ 	const uploadImageRef = React$1.useRef(async (file, signal) => {
+-		const item = await uploadMedia(file, { signal });
++		const item = await scopedUploadRef.current(file, { signal });
+ 		queryClient.invalidateQueries({ queryKey: ["media"] });
+ 		if (file.type.startsWith("video/")) return mediaItemToVideoAttrs(item);
+ 		return mediaItemToImageAttrs({
+@@ -48079,6 +48092,8 @@ function PortableTextEditor({ value, onChange, placeholder, className, editable
+ 	const pluginBlockTypes = React$1.useMemo(() => new Set(pluginBlocks.map((block) => block.type)), [pluginBlocks]);
+ 	const pluginBlockTypesRef = React$1.useRef(pluginBlockTypes);
+ 	pluginBlockTypesRef.current = pluginBlockTypes;
++	const disabledBlockCommandsRef = React$1.useRef(disabledBlockCommands);
++	disabledBlockCommandsRef.current = disabledBlockCommands;
+ 	const slashCommands = React$1.useMemo(() => {
+ 		const topLevelInsert = (item, insert) => ({
+ 			...item,
+@@ -48204,8 +48219,9 @@ function PortableTextEditor({ value, onChange, placeholder, className, editable
+ 				setPluginBlockModal(block);
+ 			}
+ 		});
+-		return cmds;
++		return cmds.filter((item) => !disabledBlockCommands.includes(item.id));
+ 	}, [
++		disabledBlockCommands,
+ 		pluginBlockTypes,
+ 		pluginBlocks,
+ 		_t6
+@@ -48302,7 +48318,7 @@ function PortableTextEditor({ value, onChange, placeholder, className, editable
+ 		ImageExtension,
+ 		ImageUploadExtension.configure({
+ 			upload: (file, signal) => uploadImageRef.current(file, signal),
+-			acceptsVideo: () => !pluginBlockTypesRef.current.has("video")
++			acceptsVideo: () => !pluginBlockTypesRef.current.has("video") && !disabledBlockCommandsRef.current.includes("video")
+ 		}),
+ 		MarkdownLinkExtension,
+ 		PluginBlockExtension,
+@@ -49029,6 +49045,7 @@ function PortableTextEditor({ value, onChange, placeholder, className, editable
+ 						toolbarRef,
+ 						editor,
+ 						editable,
++						disabledBlockCommands,
+ 						onInsertBlock: handleTouchInsertBlock,
+ 						onInsertImage: openToolbarImagePicker,
+ 						onTableAction: announceTable,
+@@ -50543,7 +50560,7 @@ const toolbarActiveClassName = "bg-kumo-interact/50 text-kumo-link hover:text-ku
+ * Implements WAI-ARIA toolbar pattern with proper keyboard navigation.
+ * Arrow keys move focus between buttons, Home/End jump to first/last.
+ */
+-function EditorToolbar({ toolbarRef, editor, editable, onInsertBlock, onInsertImage, onTableAction, variant }) {
++function EditorToolbar({ toolbarRef, editor, editable, onInsertBlock, onInsertImage, onTableAction, variant, disabledBlockCommands }) {
+ 	const { _: _t11 } = useLingui();
+ 	const [showLinkPopover, setShowLinkPopover] = React$1.useState(false);
+ 	const [linkUrl, setLinkUrl] = React$1.useState("");
+@@ -50812,7 +50829,7 @@ function EditorToolbar({ toolbarRef, editor, editable, onInsertBlock, onInsertIm
+ 						"aria-hidden": "true"
+ 					})
+ 				}),
+-				/* @__PURE__ */ jsx(ToolbarButton, {
++				!disabledBlockCommands.includes("codeBlock") && /* @__PURE__ */ jsx(ToolbarButton, {
+ 					onClick: () => toggleTextBlockType(editor, "codeBlock"),
+ 					active: editorState.isCodeBlock,
+ 					disabled: !editorState.canTurnInto,
+@@ -50825,7 +50842,7 @@ function EditorToolbar({ toolbarRef, editor, editable, onInsertBlock, onInsertIm
+ 						"aria-hidden": "true"
+ 					})
+ 				}),
+-				/* @__PURE__ */ jsx(ToolbarButton, {
++				!disabledBlockCommands.includes("image") && /* @__PURE__ */ jsx(ToolbarButton, {
+ 					onClick: onInsertImage,
+ 					disabled: editorState.isInTable,
+ 					title: _t11({
+@@ -50837,7 +50854,7 @@ function EditorToolbar({ toolbarRef, editor, editable, onInsertBlock, onInsertIm
+ 						"aria-hidden": "true"
+ 					})
+ 				}),
+-				/* @__PURE__ */ jsx(ToolbarButton, {
++				!disabledBlockCommands.includes("htmlBlock") && /* @__PURE__ */ jsx(ToolbarButton, {
+ 					onClick: () => insertHtmlBlock(editor),
+ 					disabled: editorState.isInTable,
+ 					title: _t11({
+@@ -50851,7 +50868,7 @@ function EditorToolbar({ toolbarRef, editor, editable, onInsertBlock, onInsertIm
+ 				})
+ 			] }),
+ 			/* @__PURE__ */ jsx(ToolbarSeparator, {}),
+-			/* @__PURE__ */ jsx(ToolbarGroup, { children: /* @__PURE__ */ jsx(TableToolbarControl, {
++			!disabledBlockCommands.includes("table") && /* @__PURE__ */ jsx(ToolbarGroup, { children: /* @__PURE__ */ jsx(TableToolbarControl, {
+ 				editor,
+ 				editable,
+ 				onRun: onTableAction
+@@ -103034,5 +103051,6 @@ function AdminApp({ pluginAdmins = EMPTY_PLUGINS, authProviders = EMPTY_AUTH_PRO
+ }
+ 
+ //#endregion
++export { ImageDetailPanel, MediaUploadProvider };
+ export { checkPluginUpdates as $, fetchOrphanedTables as $n, usePluginWidget as $r, deleteMenu as $t, setEditorialThreadStatus as A, hasAllowedDomains as An, fetchContentList as Ar, deleteTerm as At, fetchRelations as B, createSignInHandover as Bn, restoreContent as Br, updateSection as Bt, createEditorialThread as C, deletePasskey as Cn, compareRevisions as Cr, importWxrMediaBatched as Ct, fetchEditorialMentionable as D, fetchPasskeys as Dn, duplicateContent as Dr, createTaxonomy as Dt, editEditorialComment as E, fetchAllowedDomains as En, discardDraft as Er, rewriteContentUrls as Et, createRelation as F, updateAllowedDomain as Fn, fetchTrashedContent as Fr, updateTerm as Ft, fetchRedirects as G, createCollection as Gn, updateContent as Gr, fetchWidgetArea as Gt, createRedirect as H, fetchSiteDomain as Hn, scheduleContent as Hr, createWidgetArea as Ht, deleteRelation as I, updateUser as In, getDraftStatus as Ir, createSection as It, generatePreviewUrl as J, deleteField as Jn, usePluginAdmins as Jr, reorderWidgets as Jt, updateRedirect as K, createField as Kn, cn as Kr, fetchWidgetAreas as Kt, fetchReferenceChildren as L, validateInviteToken as Ln, getPreviewUrl as Lr, deleteSection as Lt, acquireEntryLock as M, renamePasskey as Mn, fetchRevisionEditors as Mr, fetchTaxonomyDefs$1 as Mt, entryLockRefusal as N, requestSignup as Nn, fetchRevisions as Nr, fetchTermTranslations as Nt, fetchEditorialThreads as O, fetchUser as On, fetchContent as Or, createTerm as Ot, releaseEntryLock as P, sendRecoveryLink as Pn, fetchTranslations as Pr, fetchTerms$1 as Pt, CAPABILITY_LABELS as Q, fetchFields as Qn, usePluginPage as Qr, createMenuTranslation as Qt, fetchReferenceParents as R, verifySignupToken as Rn, permanentDeleteContent as Rr, fetchSection as Rt, MediaPickerModal as S, deleteAllowedDomain as Sn, uploadToProvider as Sr, importWxrMedia as St, deleteEditorialThread as T, enableUser as Tn, deleteContent as Tr, probeImportUrl as Tt, deleteRedirect as U, notifyUsersOfDomain as Un, unpublishContent as Ur, deleteWidget as Ut, updateRelation as V, fetchSettings as Vn, restoreRevision as Vr, createWidget as Vt, fetch404Summary as W, updateSettings as Wn, unscheduleContent as Wr, deleteWidgetArea as Wt, fetchEmailSettings as X, fetchCollection as Xn, usePluginHasPages as Xr, createMenu as Xt, searchThemes as Y, fetchBlockTypes as Yn, usePluginField as Yr, updateWidget as Yt, sendTestEmail as Z, fetchCollections as Zn, usePluginHasWidgets as Zr, createMenuItem as Zt, ContentEditor as _, fetchBylineTranslations as _n, fetchProviderMedia as _r, revokeApiToken as _t, useParams$1 as a, updateMenu as an, MEDIA_SEARCH_MAX_LENGTH as ar, updateMarketplacePlugin as at, KumoSidebar as b, completeSignup as bn, updateMedia as br, executeWpPluginImport as bt, SetupWizard as c, deleteBylineField as cn, deleteFromProvider as cr, bulkCommentAction as ct, LoginPage as d, reorderBylineFields as dn, fetchMediaFolder as dr, fetchCommentCounts as dt, AuthProviderProvider as ei, deleteMenuItem as en, registerOrphanedTable as er, describeCapability as et, PasskeyLogin as f, updateBylineField as fn, fetchMediaFolders as fr, fetchComments as ft, ContentList as g, fetchByline as gn, fetchMediaUsageDetails as gr, fetchApiTokens as gt, EditorHeader as h, deleteByline as hn, fetchMediaProviders as hr, createApiToken as ht, useNavigate$1 as i, reorderMenuItems as in, updateField as ir, uninstallMarketplacePlugin as it, updateEditorialAnchors as j, inviteUser as jn, fetchRevision as jr, fetchTaxonomyDef as jt, replyToEditorialThread as k, fetchUsers as kn, fetchContentAuthors as kr, createTermTranslation as kt, Settings as l, getBylineFieldUsage as ln, deleteMedia as lr, deleteComment as lt, Dashboard as m, createBylineTranslation as mn, fetchMediaList as mr, API_TOKEN_SCOPES as mt, Link$3 as n, useAuthProviders as ni, fetchMenuTranslations as nn, reorderFields as nr, installMarketplacePlugin as nt, Shell as o, updateMenuItem as on, MediaUsageAccessDeniedError as or, setSearchEnabled as ot, PasskeyRegistration as p, createByline as pn, fetchMediaItem as pr, updateCommentStatus as pt, fetchTheme as q, deleteCollection as qn, PluginAdminProvider as qr, fetchWidgetComponents as qt, createAdminRouter as r, useCurrentUser as ri, fetchMenus as rn, updateCollection as rr, searchMarketplace as rt, Header as s, createBylineField as sn, createMediaFolder as sr, fetchDashboardStats as st, AdminApp as t, useAuthProviderList as ti, fetchMenu as tn, reorderCollections as tr, fetchMarketplacePlugin as tt, MediaLibrary as u, listBylineFields as un, deleteMediaFolder as ur, fetchComment as ut, PortableTextEditor as v, fetchBylines as vn, renameMediaFolder as vr, analyzeWpPluginSite as vt, deleteEditorialComment as w, disableUser as wn, createContent as wr, prepareWxrImport as wt, SidebarNav as x, createAllowedDomain as xn, uploadMedia as xr, executeWxrImport as xt, SaveButton as y, updateByline as yn, replaceMediaImage as yr, analyzeWxr as yt, fetchRelation as z, changeSiteDomain as zn, publishContent as zr, fetchSections as zt };
+ //# sourceMappingURL=App-CpdiRFzC.js.map
+\ No newline at end of file
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index ca87542..eda9e9c 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -596,7 +596,10 @@ interface BlockSidebarPanel {
+   onDelete: () => void;
+   onClose: () => void;
+ }
++declare function ImageDetailPanel(props: { attributes: Record<string, unknown>; onUpdate: (attrs: Record<string, unknown>) => void; onReplace: (attrs: Record<string, unknown>) => void; onDelete: () => void; onClose: () => void; inline?: boolean; inlineClassName?: string; stickyFooter?: boolean }): react_jsx_runtime0.JSX.Element;
++declare function MediaUploadProvider(props: { upload: (file: File, opts?: UploadMediaOptions) => Promise<MediaItem>; children?: React$1.ReactNode }): react_jsx_runtime0.JSX.Element;
+ interface PortableTextEditorProps {
++  disabledBlockCommands?: readonly string[];
+   value?: PortableTextBlock[];
+   onChange?: (value: PortableTextBlock[]) => void;
+   placeholder?: string;
+@@ -1332,5 +1335,6 @@ declare function SetupWizard(): react_jsx_runtime0.JSX.Element | null;
+  */
+ declare function cn(...inputs: ClassValue[]): string;
+ //#endregion
++export { ImageDetailPanel, MediaUploadProvider };
+ export { API_BASE, API_TOKEN_SCOPES, AdminApp, AdminApp as App, type AdminBranding, AdminComment, AdminManifest, AllowedDomain, ApiResponseError, ApiTokenCreateResult, ApiTokenInfo, ApiTokenScopeValue, AttachmentInfo, type AuthProviderModule, AuthProviderProvider, type AuthProviders, AuthorMapping, BlockType, BoundField, BulkAction, BylineCreditInput, BylineCustomFieldValue, BylineFieldDefinition, BylineFieldType, BylineFieldUsage, BylineFieldValidation, BylineInput, BylineSummary, BylineTranslationInput, CAPABILITY_LABELS, CollectionSchemaStatus, CollectionStats, CommentCounts, CommentStatus, ContentAuthor, ContentDateField, ContentEditor, type ContentEditorDraft, type ContentEditorDraftPatchResult, type ContentEditorDraftSnapshot, type ContentEditorPanelContext, type ContentEditorPanelExtension, type ContentEditorProps, ContentItem, ContentList, type ContentListColumn, type ContentListColumnCellContext, type ContentListColumnExtension, type ContentListColumnHeaderContext, type ContentListProps, ContentSeo, ContentSeoInput, CreateAllowedDomainInput, CreateApiTokenInput, CreateBylineFieldInput, CreateCollectionInput, CreateContentInput, CreateFieldInput, CreateMenuInput, CreateMenuItemInput, CreateRedirectInput, CreateRelationInput, CreateSectionInput, CreateTaxonomyInput, CreateTermInput, CreateWidgetAreaInput, CreateWidgetInput, type CurrentUser, CustomTaxonomy, DEFAULT_LOCALE, Dashboard, type DashboardProps, DashboardStats, type EditorDraftFieldDefinition, type EditorDraftPatchOperation, EditorHeader, type EditorHeaderProps, EditorialAnchorUpdate, EditorialComment, EditorialEntry, EditorialPerson, EditorialThread, EditorialThreadStatus, EmailProvider, EmailSettings, EntryLockHolder, EntryLockStatus, EntryRef, FieldCompatibility, type FieldDescriptor, FieldType, FindManyResult, GetSectionsOptions, Header, ImportConfig, ImportFieldDef, ImportResult, InstallPluginOpts, InviteVerifyResult, Link, LocalMediaItem, LoginPage, MEDIA_SEARCH_MAX_LENGTH, MarketplaceAuditSummary, MarketplaceAuthor, MarketplaceImageAuditSummary, MarketplacePluginDetail, MarketplacePluginSummary, MarketplaceSearchOpts, MarketplaceSearchResult, MarketplaceVersion, MediaFolder, MediaFolderListResult, MediaImportProgress, MediaImportResult, MediaItem, MediaLibrary, type MediaLibraryProps, MediaPickerModal, type MediaPickerModalProps, MediaProviderCapabilities, MediaProviderInfo, MediaProviderItem, MediaUpdateInput, MediaUploadOptions, MediaUsageAccessDeniedError, MediaUsageCoverage, MediaUsageCoverageStatus, MediaUsageDetailsResponse, MediaUsageEntryDetail, MediaUsageOccurrenceDetail, MediaUsageSiteSettingDetail, MediaUsageSourceDetail, Menu, MenuItem, LocaleOptions as MenuLocaleOptions, MenuTranslation, MenuTranslationsResponse, MenuWithItems, NavMenu, NotFoundSummary, OrphanedTable, PasskeyInfo, PasskeyLogin, type PasskeyLoginProps, PasskeyRegistration, type PasskeyRegistrationProps, type PluginAdminModule, PluginAdminProvider, type PluginAdmins, PluginInfo, PluginUpdateInfo, PortableTextEditor, type PortableTextEditorProps, PostTypeAnalysis, PrepareRequest, PrepareResult, PreviewUrlResponse, ProbeResult, RecentItem, Redirect, RedirectListOptions, RedirectListResult, ReferencePageOptions, RelationDef, RelationSide, RelationWithUsage, ReorderMenuItemsInput, Revision, RevisionAuthor, RevisionListItem, RevisionListResponse, RewriteUrlsResult, SUPPORTED_LOCALES, SUPPORTED_LOCALE_CODES, SaveButton, type SaveButtonProps, SchemaCollection, SchemaCollectionWithFields, SchemaField, SearchEnableResult, Section, SectionSource, SectionsResult, SettingField, Settings, SetupWizard, Shell, type ShellProps, KumoSidebar as Sidebar, SidebarNav, type SidebarNavProps, SignupVerifyResult, SiteDomain, SiteSettings, SiteSettingsUpdate, SourceAuth, SourceCapabilities, SourceProbeResult, SuggestedAction, type LocaleDefinition as SupportedLocale, TaxonomyDef, TaxonomyTerm, TermTranslation, TermTranslationsResponse, ThemeAuthor, ThemeAuthorDetail, ThemeDetail, ThemeSearchOpts, ThemeSearchResult, ThemeSummary, TranslationSummary, TranslationsResponse, TrashedContentItem, UninstallPluginOpts, UpdateAllowedDomainInput, UpdateBylineFieldInput, UpdateCollectionInput, UpdateContentInput, UpdateFieldInput, UpdateMenuInput, UpdateMenuItemInput, UpdatePluginOpts, UpdateRedirectInput, UpdateRelationInput, UpdateSectionInput, UpdateTermInput, UpdateUserInput, UpdateWidgetInput, UploadMediaOptions, UserDetail, UserListItem, Widget, WidgetArea, WidgetComponent, WpAuthorInfo, WpImportProgress, WpPluginAnalysis, WxrAnalysis, acquireEntryLock, analyzeWpPluginSite, analyzeWxr, apiFetch, bulkCommentAction, changeSiteDomain, checkPluginUpdates, cn, compareRevisions, completeSignup, createAdminRouter, createAllowedDomain, createApiToken, createByline, createBylineField, createBylineTranslation, createCollection, createContent, createEditorialThread, createField, createMediaFolder, createMenu, createMenuItem, createMenuTranslation, createRedirect, createRelation, createSection, createSignInHandover, createTaxonomy, createTerm, createTermTranslation, createWidget, createWidgetArea, deleteAllowedDomain, deleteByline, deleteBylineField, deleteCollection, deleteComment, deleteContent, deleteEditorialComment, deleteEditorialThread, deleteField, deleteFromProvider, deleteMedia, deleteMediaFolder, deleteMenu, deleteMenuItem, deletePasskey, deleteRedirect, deleteRelation, deleteSection, deleteTerm, deleteWidget, deleteWidgetArea, describeCapability, disablePlugin, disableUser, discardDraft, duplicateContent, editEditorialComment, enablePlugin, enableUser, entryLockRefusal, executeWpPluginImport, executeWxrImport, fetch404Summary, fetchAllowedDomains, fetchApiTokens, fetchAuthMode, fetchBlockTypes, fetchByline, fetchBylineTranslations, fetchBylines, fetchCollection, fetchCollections, fetchComment, fetchCommentCounts, fetchComments, fetchContent, fetchContentAuthors, fetchContentList, fetchDashboardStats, fetchEditorialMentionable, fetchEditorialThreads, fetchEmailSettings, fetchFields, fetchManifest, fetchMarketplacePlugin, fetchMediaFolder, fetchMediaFolders, fetchMediaItem, fetchMediaList, fetchMediaProviders, fetchMediaUsageDetails, fetchMenu, fetchMenuTranslations, fetchMenus, fetchOrphanedTables, fetchPasskeys, fetchPlugin, fetchPluginSettings, fetchPlugins, fetchProviderMedia, fetchRedirects, fetchReferenceChildren, fetchReferenceParents, fetchRelation, fetchRelations, fetchRevision, fetchRevisionEditors, fetchRevisions, fetchSection, fetchSections, fetchSettings, fetchSiteDomain, fetchTaxonomyDef, fetchTaxonomyDefs, fetchTermTranslations, fetchTerms, fetchTheme, fetchTranslations, fetchTrashedContent, fetchUser, fetchUsers, fetchWidgetArea, fetchWidgetAreas, fetchWidgetComponents, generatePreviewUrl, getBylineFieldUsage, getDraftStatus, getPreviewUrl, hasAllowedDomains, importWxrMedia, importWxrMediaBatched, installMarketplacePlugin, inviteUser, isListConflict, isTerminalRequestError, listBylineFields, notifyUsersOfDomain, parseApiResponse, permanentDeleteContent, prepareWxrImport, probeImportUrl, publishContent, registerOrphanedTable, releaseEntryLock, renameMediaFolder, renamePasskey, reorderBylineFields, reorderCollections, reorderFields, reorderMenuItems, reorderWidgets, replaceMediaImage, replyToEditorialThread, requestSignup, resolveLocale, restoreContent, restoreRevision, revokeApiToken, rewriteContentUrls, scheduleContent, searchMarketplace, searchThemes, sendRecoveryLink, sendTestEmail, setEditorialThreadStatus, setPluginMcpEnabled, setSearchEnabled, throwResponseError, uninstallMarketplacePlugin, unpublishContent, unscheduleContent, updateAllowedDomain, updateByline, updateBylineField, updateCollection, updateCommentStatus, updateContent, updateEditorialAnchors, updateField, updateMarketplacePlugin, updateMedia, updateMenu, updateMenuItem, updatePluginSettings, updateRedirect, updateRelation, updateSection, updateSettings, updateTerm, updateUser, updateWidget, uploadMedia, uploadToProvider, useAuthProviderList, useAuthProviders, useCurrentUser, useLocale, useNavigate, useParams, usePluginAdmins, usePluginField, usePluginHasPages, usePluginHasWidgets, usePluginPage, usePluginWidget, validateInviteToken, verifySignupToken };
+ //# sourceMappingURL=index.d.ts.map
+\ No newline at end of file
+diff --git a/dist/index.js b/dist/index.js
+index 41a18a4..72625e2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,6 +1,7 @@
+ import { _ as parseApiResponse, a as fetchPlugins, c as updatePluginSettings, d as apiFetch, f as fetchAuthMode, h as isTerminalRequestError, i as fetchPluginSettings, l as API_BASE, m as isListConflict, n as enablePlugin, p as fetchManifest, r as fetchPlugin, s as setPluginMcpEnabled, t as disablePlugin, u as ApiResponseError, v as throwResponseError } from "./plugins-DsI3SkAG.js";
+ import { $ as checkPluginUpdates, $n as fetchOrphanedTables, $r as usePluginWidget, $t as deleteMenu, A as setEditorialThreadStatus, An as hasAllowedDomains, Ar as fetchContentList, At as deleteTerm, B as fetchRelations, Bn as createSignInHandover, Br as restoreContent, Bt as updateSection, C as createEditorialThread, Cn as deletePasskey, Cr as compareRevisions, Ct as importWxrMediaBatched, D as fetchEditorialMentionable, Dn as fetchPasskeys, Dr as duplicateContent, Dt as createTaxonomy, E as editEditorialComment, En as fetchAllowedDomains, Er as discardDraft, Et as rewriteContentUrls, F as createRelation, Fn as updateAllowedDomain, Fr as fetchTrashedContent, Ft as updateTerm, G as fetchRedirects, Gn as createCollection, Gr as updateContent, Gt as fetchWidgetArea, H as createRedirect, Hn as fetchSiteDomain, Hr as scheduleContent, Ht as createWidgetArea, I as deleteRelation, In as updateUser, Ir as getDraftStatus, It as createSection, J as generatePreviewUrl, Jn as deleteField, Jr as usePluginAdmins, Jt as reorderWidgets, K as updateRedirect, Kn as createField, Kr as cn, Kt as fetchWidgetAreas, L as fetchReferenceChildren, Ln as validateInviteToken, Lr as getPreviewUrl, Lt as deleteSection, M as acquireEntryLock, Mn as renamePasskey, Mr as fetchRevisionEditors, Mt as fetchTaxonomyDefs, N as entryLockRefusal, Nn as requestSignup, Nr as fetchRevisions, Nt as fetchTermTranslations, O as fetchEditorialThreads, On as fetchUser, Or as fetchContent, Ot as createTerm, P as releaseEntryLock, Pn as sendRecoveryLink, Pr as fetchTranslations, Pt as fetchTerms, Q as CAPABILITY_LABELS, Qn as fetchFields, Qr as usePluginPage, Qt as createMenuTranslation, R as fetchReferenceParents, Rn as verifySignupToken, Rr as permanentDeleteContent, Rt as fetchSection, S as MediaPickerModal, Sn as deleteAllowedDomain, Sr as uploadToProvider, St as importWxrMedia, T as deleteEditorialThread, Tn as enableUser, Tr as deleteContent, Tt as probeImportUrl, U as deleteRedirect, Un as notifyUsersOfDomain, Ur as unpublishContent, Ut as deleteWidget, V as updateRelation, Vn as fetchSettings, Vr as restoreRevision, Vt as createWidget, W as fetch404Summary, Wn as updateSettings, Wr as unscheduleContent, Wt as deleteWidgetArea, X as fetchEmailSettings, Xn as fetchCollection, Xr as usePluginHasPages, Xt as createMenu, Y as searchThemes, Yn as fetchBlockTypes, Yr as usePluginField, Yt as updateWidget, Z as sendTestEmail, Zn as fetchCollections, Zr as usePluginHasWidgets, Zt as createMenuItem, _ as ContentEditor, _n as fetchBylineTranslations, _r as fetchProviderMedia, _t as revokeApiToken, a as useParams, an as updateMenu, ar as MEDIA_SEARCH_MAX_LENGTH, at as updateMarketplacePlugin, b as KumoSidebar, bn as completeSignup, br as updateMedia, bt as executeWpPluginImport, c as SetupWizard, cn as deleteBylineField, cr as deleteFromProvider, ct as bulkCommentAction, d as LoginPage, dn as reorderBylineFields, dr as fetchMediaFolder, dt as fetchCommentCounts, ei as AuthProviderProvider, en as deleteMenuItem, er as registerOrphanedTable, et as describeCapability, f as PasskeyLogin, fn as updateBylineField, fr as fetchMediaFolders, ft as fetchComments, g as ContentList, gn as fetchByline, gr as fetchMediaUsageDetails, gt as fetchApiTokens, h as EditorHeader, hn as deleteByline, hr as fetchMediaProviders, ht as createApiToken, i as useNavigate, in as reorderMenuItems, ir as updateField, it as uninstallMarketplacePlugin, j as updateEditorialAnchors, jn as inviteUser, jr as fetchRevision, jt as fetchTaxonomyDef, k as replyToEditorialThread, kn as fetchUsers, kr as fetchContentAuthors, kt as createTermTranslation, l as Settings, ln as getBylineFieldUsage, lr as deleteMedia, lt as deleteComment, m as Dashboard, mn as createBylineTranslation, mr as fetchMediaList, mt as API_TOKEN_SCOPES, n as Link, ni as useAuthProviders, nn as fetchMenuTranslations, nr as reorderFields, nt as installMarketplacePlugin, o as Shell, on as updateMenuItem, or as MediaUsageAccessDeniedError, ot as setSearchEnabled, p as PasskeyRegistration, pn as createByline, pr as fetchMediaItem, pt as updateCommentStatus, q as fetchTheme, qn as deleteCollection, qr as PluginAdminProvider, qt as fetchWidgetComponents, r as createAdminRouter, ri as useCurrentUser, rn as fetchMenus, rr as updateCollection, rt as searchMarketplace, s as Header, sn as createBylineField, sr as createMediaFolder, st as fetchDashboardStats, t as AdminApp, ti as useAuthProviderList, tn as fetchMenu, tr as reorderCollections, tt as fetchMarketplacePlugin, u as MediaLibrary, un as listBylineFields, ur as deleteMediaFolder, ut as fetchComment, v as PortableTextEditor, vn as fetchBylines, vr as renameMediaFolder, vt as analyzeWpPluginSite, w as deleteEditorialComment, wn as disableUser, wr as createContent, wt as prepareWxrImport, x as SidebarNav, xn as createAllowedDomain, xr as uploadMedia, xt as executeWxrImport, y as SaveButton, yn as updateByline, yr as replaceMediaImage, yt as analyzeWxr, z as fetchRelation, zn as changeSiteDomain, zr as publishContent, zt as fetchSections } from "./App-CpdiRFzC.js";
+ import "./locales-ClwiMBVe.js";
++export { ImageDetailPanel, MediaUploadProvider } from "./App-CpdiRFzC.js";
+ import { n as useLocale } from "./LocaleDirectionProvider-CLmbmKde.js";
+ import { DEFAULT_LOCALE, SUPPORTED_LOCALES, SUPPORTED_LOCALE_CODES, resolveLocale } from "./locales/config.js";
+ import "./loadMessages-BFmI8QWt.js";

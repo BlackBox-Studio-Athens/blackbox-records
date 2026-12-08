@@ -2,7 +2,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
 // A document owns its cache. Protected reads are never persisted to browser storage.
-const staffQueries = new QueryClient({
+export const staffQueries = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30_000,
@@ -21,7 +21,8 @@ export function readStaffQuery<T>(key: readonly unknown[], read: () => Promise<T
 export function useStaffRead(
   key: readonly unknown[],
   read: () => Promise<unknown>,
-  options: { enabled?: boolean; interval?: number } = {},
+  /** `returnEvery`: read again when the tab becomes visible or the window regains focus, at most once per that many ms. */
+  options: { enabled?: boolean; interval?: number; returnEvery?: number } = {},
 ) {
   const readRef = useRef(read);
   readRef.current = read;
@@ -47,10 +48,22 @@ export function useStaffRead(
           refresh();
         }, options.interval)
       : undefined;
+    let readAt = Date.now();
+    const returned = () => {
+      const due = options.returnEvery && Date.now() - readAt >= options.returnEvery;
+      if (!due || document.visibilityState !== 'visible') return;
+      readAt = Date.now();
+      void staffQueries.invalidateQueries({ queryKey, refetchType: 'none' });
+      refresh();
+    };
     window.addEventListener('online', refresh);
+    window.addEventListener('focus', returned);
+    document.addEventListener('visibilitychange', returned);
     return () => {
       window.clearInterval(poll);
       window.removeEventListener('online', refresh);
+      window.removeEventListener('focus', returned);
+      document.removeEventListener('visibilitychange', returned);
     };
-  }, [serialized, options.enabled, options.interval]);
+  }, [serialized, options.enabled, options.interval, options.returnEvery]);
 }

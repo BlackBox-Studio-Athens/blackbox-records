@@ -7,7 +7,7 @@ import {
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../ui/accordion';
 import { contentSections, type ContentSection } from '../../lib/content-sections';
 
-const publicationFieldLabel = (key: string) =>
+export const publicationFieldLabel = (key: string) =>
   ({
     body: 'Content',
     bio: 'Biography',
@@ -147,6 +147,67 @@ function Value({
   );
 }
 
+/** The issues and field-by-field before/after values of one entry. */
+export function EntryComparison({
+  review,
+  entry,
+  historical = false,
+}: {
+  review: PublicationComparisonData;
+  entry: PublicationComparisonData['entries'][number];
+  historical?: boolean;
+}) {
+  const fields = [...new Set(changedPublicationFields(entry).map((field) => field.replace(/_rich$/, '')))];
+  return (
+    <>
+      {entry.issues.length > 0 && (
+        <div role="alert" className="publication-issues">
+          <strong>Needs attention</strong>
+          <ul>
+            {entry.issues.map((issue) => (
+              <li key={issue}>{issue}</li>
+            ))}
+          </ul>
+          <a href={`/content/?${new URLSearchParams({ collection: entry.collection, id: entry.recordId })}`}>
+            Finish editing
+          </a>
+        </div>
+      )}
+      {!fields.length && <p>No editorial differences from the website.</p>}
+      {fields.map((field) => (
+        <section className="publication-field" key={field}>
+          <h3>{publicationFieldLabel(field)}</h3>
+          <div className="publication-before-after">
+            {(['before', 'after'] as const).map((side) => (
+              <div key={side}>
+                <p className="publication-value-label">
+                  {historical
+                    ? side === 'before'
+                      ? 'Before this update'
+                      : 'After this update'
+                    : side === 'before'
+                      ? 'On the website'
+                      : 'After publishing'}
+                </p>
+                {entry[side] ? (
+                  <Value
+                    value={entry[side][`${field}_rich`] ?? entry[side][field]}
+                    field={field}
+                    media={side === 'before' ? (review.baselineMedia ?? review.media) : review.media}
+                    references={side === 'before' ? review.baselineReferenceTitles : review.referenceTitles}
+                  />
+                ) : (
+                  <p className="text-muted-foreground">Not yet published</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+
 export default function PublicationComparison({
   review,
   activeEntry,
@@ -189,50 +250,7 @@ export default function PublicationComparison({
               </span>
             </AccordionTrigger>
             <AccordionContent>
-              {entry.issues.length > 0 && (
-                <div role="alert" className="publication-issues">
-                  <strong>Needs attention</strong>
-                  <ul>
-                    {entry.issues.map((issue) => (
-                      <li key={issue}>{issue}</li>
-                    ))}
-                  </ul>
-                  <a href={`/content/?${new URLSearchParams({ collection: entry.collection, id: entry.recordId })}`}>
-                    Finish editing
-                  </a>
-                </div>
-              )}
-              {!fields.length && <p>No editorial differences from the website.</p>}
-              {fields.map((field) => (
-                <section className="publication-field" key={field}>
-                  <h3>{publicationFieldLabel(field)}</h3>
-                  <div className="publication-before-after">
-                    {(['before', 'after'] as const).map((side) => (
-                      <div key={side}>
-                        <p className="publication-value-label">
-                          {historical
-                            ? side === 'before'
-                              ? 'Before this update'
-                              : 'After this update'
-                            : side === 'before'
-                              ? 'On the website'
-                              : 'After publishing'}
-                        </p>
-                        {entry[side] ? (
-                          <Value
-                            value={entry[side][`${field}_rich`] ?? entry[side][field]}
-                            field={field}
-                            media={side === 'before' ? (review.baselineMedia ?? review.media) : review.media}
-                            references={side === 'before' ? review.baselineReferenceTitles : review.referenceTitles}
-                          />
-                        ) : (
-                          <p className="text-muted-foreground">Not yet published</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              ))}
+              <EntryComparison review={review} entry={entry} historical={historical} />
             </AccordionContent>
           </AccordionItem>
         );

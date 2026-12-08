@@ -1,0 +1,428 @@
+/* Release and distro record page (slice 2 of C). Dark only; tokens come from the Staff theme. */
+.rec-page {
+  --rec-attention: var(--warning);
+  --rec-changed: oklch(0.8 0.1 255);
+  --rec-danger-text: oklch(0.76 0.12 25);
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 24px 24px 48px;
+}
+.rec-muted {
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+
+/* Title row */
+.rec-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.rec-sep {
+  white-space: pre;
+}
+.rec-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 6px;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+.rec-not-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--rec-danger-text);
+  font-weight: 500;
+}
+.rec-not-saved svg {
+  width: 16px;
+  height: 16px;
+}
+.rec-inline-action {
+  min-height: 44px;
+  margin-left: 2px;
+  color: var(--foreground);
+}
+
+/* Two columns: sections and a sticky summary */
+.rec-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  align-items: start;
+  gap: 24px;
+}
+.rec-summary {
+  position: sticky;
+  top: 16px;
+  display: grid;
+  gap: 12px;
+}
+.rec-summary-rest {
+  display: grid;
+  gap: 12px;
+}
+
+/* Section rows */
+.rec-sections-frame {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  overflow: clip;
+}
+.rec-sections-frame form,
+.rec-sections-frame fieldset {
+  display: block;
+  min-width: 0;
+}
+.rec-section + .rec-section,
+.rec-sections-frame > .rec-section,
+.rec-sections-frame .cms-fields + .rec-section {
+  border-top: 1px solid var(--border);
+}
+.rec-section,
+.rec-body {
+  scroll-margin-top: 16px;
+}
+.rec-row {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr) auto 20px;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  padding: 8px 16px;
+  list-style: none;
+  cursor: pointer;
+}
+.rec-row:hover {
+  background: color-mix(in oklch, var(--accent) 45%, transparent);
+}
+.rec-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -3px;
+}
+.rec-row-name {
+  font-weight: 600;
+  font-size: 15px;
+}
+.rec-row-summary {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rec-row-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: end;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.rec-row-state svg {
+  width: 14px;
+  height: 14px;
+}
+.rec-row-state[data-state='changed'] {
+  color: var(--rec-changed);
+  font-weight: 500;
+}
+.rec-row-state[data-state='attention'] {
+  color: var(--rec-attention);
+  font-weight: 500;
+}
+.rec-row-state[data-state='attention'][data-quiet] {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.rec-row-chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--muted-foreground);
+  transition: transform 150ms ease;
+}
+.rec-section[open] > .rec-row .rec-row-chevron {
+  transform: rotate(180deg);
+}
+.rec-section[open] > .rec-row {
+  background: color-mix(in oklch, var(--accent) 30%, transparent);
+}
+.rec-section[open] > .rec-row .rec-row-summary {
+  visibility: hidden;
+}
+.rec-body {
+  padding: 16px 16px 24px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rec-row-chevron {
+    transition: none;
+  }
+}
+
+/* Summary cards */
+.rec-card {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.rec-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+}
+.rec-card-head .rec-card-link {
+  margin-block: -10px;
+}
+.rec-card-label {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+.rec-word {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 18px;
+  font-weight: 600;
+}
+.rec-word-placeholder {
+  width: 9rem;
+  height: 1.5rem;
+  border-radius: 4px;
+  background: var(--muted);
+}
+.rec-word svg {
+  width: 18px;
+  height: 18px;
+}
+.rec-website[data-kind='unpublished'] .rec-word {
+  color: var(--rec-changed);
+}
+.rec-website[data-kind='check-needed'] {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+.rec-website[data-kind='check-needed'] .rec-word {
+  color: var(--rec-attention);
+}
+.rec-website[data-kind='on-website'] .rec-word svg {
+  color: var(--success);
+}
+.rec-website[data-failed] {
+  border-color: color-mix(in srgb, var(--rec-danger-text) 45%, var(--border));
+}
+.rec-card-detail {
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.rec-card-message {
+  color: var(--rec-attention);
+}
+.rec-card-message.rec-failed {
+  color: var(--rec-danger-text);
+}
+.rec-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.rec-primary {
+  flex: 1 1 auto;
+}
+.rec-card-link {
+  min-height: 44px;
+  padding-inline: 4px;
+  color: var(--rec-changed);
+}
+.rec-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.rec-shop {
+  font-size: 14px;
+  font-weight: 500;
+}
+.rec-price-draft {
+  color: var(--rec-changed);
+  font-size: 18px;
+}
+.rec-price-draft small {
+  font-size: 13px;
+  font-weight: 500;
+}
+.rec-stock {
+  display: grid;
+  font-size: 14px;
+}
+.rec-stock div {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 0;
+}
+.rec-stock dt {
+  color: var(--muted-foreground);
+}
+.rec-stock dd {
+  font-variant-numeric: tabular-nums;
+}
+/* The last publication: one quiet line at the foot of the Website card. */
+.rec-last {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.rec-tech {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+}
+.rec-tech div {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 12px;
+  padding: 6px 0;
+}
+.rec-tech dt {
+  color: var(--muted-foreground);
+}
+.rec-tech dd {
+  font-family: 'Geist Mono', ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+
+/* More menu: 44 px rows with one quiet line each */
+.rec-menu {
+  min-width: 300px;
+}
+.rec-menu-item {
+  align-items: flex-start;
+  min-height: 44px;
+  padding: 8px 10px;
+}
+.rec-menu-item > svg {
+  margin-top: 2px;
+}
+.rec-menu-item[aria-disabled='true'] {
+  opacity: 0.6;
+}
+.rec-menu-item small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+/* Sheets */
+.rec-sheet {
+  display: flex;
+  flex-direction: column;
+}
+.rec-sheet > button.absolute {
+  display: grid;
+  place-items: center;
+  top: 10px;
+  right: 10px;
+  width: 44px;
+  height: 44px;
+}
+.rec-sheet-head {
+  padding: 20px 64px 0 20px;
+}
+.rec-sheet-body {
+  display: grid;
+  gap: 20px;
+  padding: 8px 20px;
+  overflow: auto;
+}
+/* The price editor is the sheet's only content, so it drops its own card frame. */
+.rec-sheet-body > section {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.rec-sheet-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  padding: 16px 20px;
+  border-top: 1px solid var(--border);
+}
+.rec-preview-sheet {
+  padding: 0;
+}
+.rec-preview-sheet > .cms-preview-pane,
+.rec-preview-sheet > section {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Below 1024 px: one column; the Website card leads, the other cards follow the sections. */
+@media (max-width: 1023px) {
+  .rec-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rec-summary {
+    display: contents;
+  }
+  .rec-website {
+    order: -1;
+  }
+}
+@media (max-width: 767px) {
+  .rec-page {
+    padding: 16px 16px 40px;
+  }
+  .rec-row {
+    grid-template-columns: minmax(0, 1fr) auto 20px;
+    grid-template-areas: 'name state chevron' 'summary summary summary';
+    row-gap: 2px;
+    column-gap: 12px;
+    padding: 10px 14px;
+  }
+  .rec-row-name {
+    grid-area: name;
+  }
+  .rec-row-summary {
+    grid-area: summary;
+  }
+  .rec-row-state {
+    grid-area: state;
+  }
+  .rec-row-chevron {
+    grid-area: chevron;
+  }
+  .rec-section[open] > .rec-row .rec-row-summary {
+    display: none;
+  }
+  .rec-tech div {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
+
+/* Confirmations: the dark page needs a stronger dim, and the light destructive tone needs dark text to stay legible. */
+[data-slot='alert-dialog-overlay'] {
+  background: oklch(0 0 0 / 0.72);
+}
+.cms-surface .bg-destructive.text-white {
+  color: oklch(0.2 0.03 25);
+}

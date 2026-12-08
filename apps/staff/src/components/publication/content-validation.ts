@@ -18,11 +18,33 @@ function contentPath(path: string | Array<string | number>): string {
   return Array.isArray(path) ? path.join('.') : path;
 }
 
+const schemaRequired =
+  /^(?:Too small: expected (\w+) to have >=1 \w+|Invalid input: expected (\w+), received (?:undefined|null)|Invalid option: .*)$/;
+
+/** Plain words for a missing required value; the schema's own wording is for developers. */
+function requiredMessage(path: ReadonlyArray<string | number>, message: string): string {
+  const required = schemaRequired.exec(message);
+  if (!required) return message;
+  const field = String(path.at(-1) ?? '');
+  if (field === 'artist') return 'Choose an artist.';
+  if (/(?:image|poster)$/.test(field)) return 'Choose an image.';
+  switch (required[1] ?? required[2]) {
+    case undefined:
+      return 'Choose an option.';
+    case 'array':
+      return 'Add at least one.';
+    case 'number':
+      return 'Enter a number.';
+    default:
+      return 'Enter a value.';
+  }
+}
+
 export function getContentValidation(collection: CmsCollection, data: Record<string, unknown>): ContentValidation {
   const issues = [
     ...getCmsContentIssues(collection, editorialWriteData(data)).map((issue) => ({
-      ...issue,
       path: issue.path.map((part) => (typeof part === 'string' ? part.replace(/_rich$/, '') : part)),
+      message: requiredMessage(issue.path, issue.message),
     })),
     // The shared rule reports "path: message"; publication needs it, drafts do not.
     ...getPublicationProductConditionIssues(collection, data).map((issue) => {

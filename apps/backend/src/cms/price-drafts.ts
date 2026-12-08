@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PluginRouteError } from 'emdash';
+import { OptionsRepository, PluginRouteError } from 'emdash';
 import type { EmDashRuntime } from 'emdash/middleware';
 import type { PluginContext, RouteEntry, SandboxedRouteContext } from 'emdash/plugin';
 
@@ -68,6 +68,7 @@ export type PriceDraft = z.infer<typeof draftSchema>;
 export type StoredPriceDraft = PriceDraft & { updatedBy: string | null; updatedAt: string };
 /** What the route returns: the stored value with its compare-and-set revision. */
 export type PriceDraftRecord = StoredPriceDraft & { revision: string };
+export type PriceDraftTarget = Pick<PriceDraft, 'collection' | 'recordId'>;
 
 const readSchema = z.object({ collection: collection.optional(), id: identity.optional() }).strict();
 const writeSchema = z.object({ draft: draftSchema, revision: z.string().min(1).max(512).nullable() }).strict();
@@ -147,6 +148,34 @@ export async function readPriceDrafts(
   );
   if (!result.success) throw new Error('Price drafts could not be loaded.');
   return (result.data as { items: PriceDraftRecord[] }).items;
+}
+
+// Read the plugin's exact keys in one call. The native versioned KV accessor has no multi-get.
+export async function readStaffPriceDraftKeys(runtime: Pick<EmDashRuntime, 'db'>, targets: PriceDraftTarget[]) {
+  const prefix = `plugin:${editorialPluginId}:`;
+  const values = await new OptionsRepository(runtime.db).getMany<StoredPriceDraft>(
+    targets.map((target) => prefix + priceDraftKey(target)),
+  );
+  return new Set([...values.keys()].map((key) => key.slice(prefix.length)));
+}
+
+export async function readStaffListPriceDrafts(
+  db: D1Database,
+  collection: PriceDraftTarget['collection'],
+  ids: string[],
+) {
+  if (!ids.length) return new Map<string, PriceDraftRecord>();
+  const prefix = `plugin:${editorialPluginId}:`;
+  const { results } = await db
+    .prepare(`SELECT name, value, revision FROM options WHERE name IN (${ids.map(() => '?').join(', ')})`)
+    .bind(...ids.map((recordId) => prefix + priceDraftKey({ collection, recordId })))
+    .all<{ name: string; value: string; revision: string }>();
+  return new Map(
+    results.map(({ name, value, revision }) => [
+      name.slice(prefix.length),
+      { ...(JSON.parse(value) as StoredPriceDraft), revision },
+    ]),
+  );
 }
 
 export async function deletePriceDraftFor(ctx: PluginContext, target: { collection: string; recordId: string }) {

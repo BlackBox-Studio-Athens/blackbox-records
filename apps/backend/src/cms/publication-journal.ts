@@ -1,5 +1,34 @@
 import { z } from 'zod';
 
+export const runtimePublicationCiRunFilter = "(ci_run_id IS NULL OR ci_run_id = 'runtime')";
+
+// A batch retains its record identities. An item publication retains only the native revision ID.
+export const publicationTargetsSql = `
+  SELECT json_extract(target.value, '$.collection') AS collection,
+         json_extract(target.value, '$.recordId') AS record_id
+  FROM json_each(CASE WHEN p.request_json IS NULL THEN '[]'
+    WHEN json_type(p.request_json, '$.records') = 'array' THEN json_extract(p.request_json, '$.records')
+    ELSE json_array(json(p.request_json)) END) target
+  UNION ALL
+  SELECT collection, entry_id FROM revisions WHERE p.request_json IS NULL AND id = p.requested_revision
+`;
+
+export async function hasPendingPublication(db: D1Database, environment: string, collection: string, recordId: string) {
+  return Boolean(
+    await db
+      .prepare(
+        `
+    SELECT 1 FROM _blackbox_publications p
+    WHERE p.environment = ? AND p.status = 'pending' AND ${runtimePublicationCiRunFilter}
+    AND EXISTS (SELECT 1 FROM (${publicationTargetsSql}) target WHERE target.collection = ? AND target.record_id = ?)
+    LIMIT 1
+  `,
+      )
+      .bind(environment, collection, recordId)
+      .first(),
+  );
+}
+
 export class PublicationRequestConflictError extends Error {
   constructor() {
     super('Publication request conflicts with an existing request.');
@@ -52,7 +81,9 @@ export async function readRecentPublications(db: D1Database, environment: 'local
   environmentSchema.parse(environment);
   const { results } = await db
     .prepare(
-      'SELECT id, status, requested_at AS requestedAt, completed_at AS completedAt, stage, failure_code AS failureReason FROM _blackbox_publications WHERE environment = ? ORDER BY rowid DESC LIMIT 10',
+      `SELECT id, status, requested_at AS requestedAt, completed_at AS completedAt, stage, failure_code AS failureReason
+      FROM _blackbox_publications WHERE environment = ? AND (status <> 'pending' OR ${runtimePublicationCiRunFilter})
+      ORDER BY rowid DESC LIMIT 10`,
     )
     .bind(environment)
     .all();
@@ -76,6 +107,79 @@ export const publicationHistoryQuery = z
   })
   .strict()
   .refine((q) => Boolean(q.collection) === Boolean(q.recordId));
+
+export type StaffPublicationReceipt = {
+  id: string;
+  status: 'pending' | 'failed' | 'live';
+  requestedAt: number;
+  requestedRevision: string;
+  requestJson: string | null;
+};
+
+const staffReceiptFields =
+  'id, status, requested_at AS requestedAt, requested_revision AS requestedRevision, request_json AS requestJson';
+export const staffReceiptLimit = 20;
+
+export function readStaffPublicationReceipts(db: D1Database, environment: StaffPublicationEnvironment) {
+  return db.batch<StaffPublicationReceipt>(
+    ['pending', 'failed', 'live'].map((status) =>
+      db
+        .prepare(
+          `SELECT ${staffReceiptFields} FROM _blackbox_publications
+          WHERE environment = ? AND status = ?${status === 'pending' ? ` AND ${runtimePublicationCiRunFilter}` : ''}
+          ORDER BY requested_at DESC, id DESC LIMIT ?`,
+        )
+        .bind(environment, status, staffReceiptLimit + 1),
+    ),
+  );
+}
+
+type StaffPublicationEnvironment = z.infer<typeof environmentSchema>;
+
+export async function readRecentlyLiveStaffPublications(
+  db: D1Database,
+  environment: StaffPublicationEnvironment,
+  limit: number,
+) {
+  const { results } = await db
+    .prepare(
+      `SELECT completed_at AS completedAt,
+        CASE WHEN json_type(request_json, '$.records') = 'array' THEN json_array_length(request_json, '$.records')
+          ELSE 1 END AS entryCount,
+        CASE WHEN json_extract(request_json, '$.action') = 'withdraw' THEN 'withdraw' ELSE 'publish' END AS action,
+        CASE WHEN attempts > 0 THEN request_json END AS retriedIntent
+      FROM _blackbox_publications INDEXED BY _blackbox_publications_calendar
+      WHERE environment = ? AND status = 'live'
+      ORDER BY COALESCE(completed_at, requested_at) DESC, id DESC LIMIT ?`,
+    )
+    .bind(environment, limit)
+    .all<{
+      completedAt: number | null;
+      entryCount: number;
+      action: 'withdraw' | 'publish';
+      retriedIntent: string | null;
+    }>();
+  return results;
+}
+
+export async function readLinkedStaffPublicationReceipts(
+  db: D1Database,
+  environment: StaffPublicationEnvironment,
+  ids: string[],
+) {
+  if (!ids.length) return [];
+  const { results } = await db
+    .prepare(
+      `WITH linked AS MATERIALIZED (
+        SELECT ${staffReceiptFields}, environment FROM _blackbox_publications
+        WHERE id IN (SELECT value FROM json_each(?)) AND (status <> 'pending' OR ${runtimePublicationCiRunFilter})
+      )
+      SELECT id, status, requestedAt, requestedRevision, requestJson FROM linked WHERE environment = ?`,
+    )
+    .bind(JSON.stringify(ids), environment)
+    .all<StaffPublicationReceipt>();
+  return results;
+}
 
 export async function readPublicationHistory(
   db: D1Database,
@@ -168,6 +272,7 @@ export async function readNextLocalPublication(db: D1Database) {
 
 export async function acknowledgeLocalPublication(db: D1Database, id: string, snapshotSha256?: string) {
   z.uuid().parse(id);
+  const completedAt = Date.now();
   if (snapshotSha256 !== undefined) {
     z.string()
       .regex(/^[a-f0-9]{64}$/)
@@ -180,22 +285,22 @@ export async function acknowledgeLocalPublication(db: D1Database, id: string, sn
         AND NOT EXISTS (SELECT 1 FROM _blackbox_publications newer WHERE newer.environment = 'local'
           AND newer.status = 'live' AND newer.rowid > (SELECT rowid FROM _blackbox_publications WHERE id = ?))`,
         )
-        .bind(Date.now(), snapshotSha256, id, id),
+        .bind(completedAt, snapshotSha256, id, id),
       db
         .prepare(
-          `UPDATE _blackbox_publications SET status = 'failed'
+          `UPDATE _blackbox_publications SET status = 'failed', completed_at = COALESCE(completed_at, ?)
         WHERE environment = 'local' AND status = 'pending' AND rowid <
           (SELECT rowid FROM _blackbox_publications WHERE id = ? AND environment = 'local'
             AND status = 'live' AND snapshot_sha256 = ?)`,
         )
-        .bind(id, snapshotSha256),
+        .bind(completedAt, id, snapshotSha256),
     ]);
   } else {
     await db
       .prepare(
-        "UPDATE _blackbox_publications SET status = 'failed' WHERE id = ? AND environment = 'local' AND status = 'pending'",
+        "UPDATE _blackbox_publications SET status = 'failed', completed_at = COALESCE(completed_at, ?) WHERE id = ? AND environment = 'local' AND status = 'pending'",
       )
-      .bind(id)
+      .bind(completedAt, id)
       .run();
   }
   const item = await readPublication(db, 'local', id);

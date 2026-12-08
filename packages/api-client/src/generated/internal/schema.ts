@@ -471,9 +471,64 @@ export type components = {
                 /** @default false */
                 retryPublication: boolean;
             } | null;
-            /** @enum {string|null} */
-            publicationStatus?: "pending" | "live" | "failed" | null;
+            publicationStatus: null;
             requiresLiveConfirmation: boolean;
+            startedAt: number | null;
+            title: string;
+        } | {
+            actions?: components["schemas"]["ApiAction"][];
+            /** @enum {string} */
+            availability: "published" | "withheld" | "retired";
+            cmsRevision: string;
+            cmsSourceId: string;
+            /** @enum {string} */
+            collection: "releases" | "distro";
+            expectedRevision: number;
+            links?: components["schemas"]["ApiLink"][];
+            /** @enum {string|null} */
+            operationStatus?: "pending" | "completed" | "needs_review" | null;
+            pending: {
+                cmsRevision: string;
+                /** @default false */
+                confirmLivePublication: boolean;
+                expectedRevision: number;
+                /** Format: uuid */
+                operationId: string;
+                /** @default false */
+                retryPublication: boolean;
+            } | null;
+            /** @enum {string} */
+            publicationStatus: "pending" | "live";
+            requiresLiveConfirmation: boolean;
+            startedAt: number;
+            title: string;
+        } | {
+            actions?: components["schemas"]["ApiAction"][];
+            /** @enum {string} */
+            availability: "published" | "withheld" | "retired";
+            cmsRevision: string;
+            cmsSourceId: string;
+            /** @enum {string} */
+            collection: "releases" | "distro";
+            expectedRevision: number;
+            failedAt: number | null;
+            links?: components["schemas"]["ApiLink"][];
+            /** @enum {string|null} */
+            operationStatus?: "pending" | "completed" | "needs_review" | null;
+            pending: {
+                cmsRevision: string;
+                /** @default false */
+                confirmLivePublication: boolean;
+                expectedRevision: number;
+                /** Format: uuid */
+                operationId: string;
+                /** @default false */
+                retryPublication: boolean;
+            } | null;
+            /** @enum {string} */
+            publicationStatus: "failed";
+            requiresLiveConfirmation: boolean;
+            startedAt: number;
             title: string;
         };
         CatalogItemPublishResult: {

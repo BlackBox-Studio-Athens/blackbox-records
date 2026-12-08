@@ -16,11 +16,13 @@ import {
   validateCmsDraft,
   normalizeEditorialBody,
   validateCmsRevisionContent,
+  type PublicationRejectionCode,
 } from '@blackbox/content-model';
 import { createBindingLogger } from './platform/observability';
 import { DurableObject } from 'cloudflare:workers';
 import { CommerceRuntime } from './index';
 import { createHttpApp } from './interfaces/http/app';
+import { readStaffOrderSummary, readStaffRecentlyShipped } from './application/commerce/orders';
 import {
   isSupportedCmsApiRequest,
   isCmsTokenExportRead,
@@ -40,6 +42,7 @@ import {
   authenticatePreview,
   createStaffThumbnailCandidate,
   guardItemLifecycle,
+  hasPendingPublication,
   handleItemArtwork,
   handleLocalPublicationRequest,
   handlePublicationRequest,
@@ -60,7 +63,6 @@ import {
   processRuntimePublication,
   projectArtistReference,
   pruneStoredPreviewContexts,
-  PublicationReviewConflict,
   publicationCatalogPath,
   publicationPublicUrl,
   publicationWorkflowPaths,
@@ -68,10 +70,12 @@ import {
   readBoundedText,
   readInventoryArtwork,
   readPublicationCatalog,
+  readNextRuntimePublication,
   readRevisionContent,
   showLineupReferenceIssues,
   readPriceDrafts,
   readStaffWorkspace,
+  writeStaffLinkOrder,
   readReleaseCatalogNumbers,
   storeClearedDistroGroup,
   releaseCatalogNumberSaveError,
@@ -141,7 +145,7 @@ export default {
     if (url.pathname.startsWith(publishedMediaPath))
       return servePublishedMedia(request, bindings.MEDIA, productEnvironmentProfileFromBindings(bindings));
     if (request.headers.get('Authorization')?.startsWith('Bearer ec_pat_') && !isCmsTokenExportRead(request))
-      return new Response('Forbidden', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
+      return cmsForbidden(url.pathname);
     if (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/internal/')) {
       // The entry answers preflights, so their release headers name the deployed Worker,
       // not the Durable Object's possibly older code.
@@ -181,7 +185,7 @@ export default {
         if (!publicationWorkflowPaths.has(url.pathname) && !isCmsTokenExportRead(request)) await authenticate(request);
       } else if (url.hostname !== bindings.CMS_HOSTNAME) throw new Error('Unauthorized hostname');
     } catch {
-      return new Response('Forbidden', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
+      return cmsForbidden(url.pathname);
     }
     if (url.pathname.startsWith('/api/internal/')) {
       return bindings.COMMERCE_RUNTIME.getByName('store').fetchWithBindings(
@@ -196,22 +200,60 @@ export default {
   },
 } satisfies ExportedHandler<CmsBindings>;
 
+function publicationProblem(status: number, code: PublicationRejectionCode, error: string, detail?: string) {
+  return cmsStringProblemResponse(status, error, { code, detail });
+}
+
+const publicationReviewPath = '/_emdash/api/blackbox/publication-review';
+const publicationSubmitPath = '/_emdash/api/blackbox/content-publications';
+
+function cmsForbidden(pathname: string) {
+  if ([publicationReviewPath, publicationSubmitPath].includes(pathname))
+    return publicationProblem(403, 'publication_forbidden', 'FORBIDDEN', 'Sign in again to publish.');
+  return new Response('Forbidden', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
+}
+
 // ponytail: one editorial site per object; split by site only if we host more sites.
 export class CmsRuntime extends DurableObject<CmsBindings> {
   private releaseSaveTask: Promise<void> = Promise.resolve();
   private publicationTask: Promise<void> | undefined;
+  private publicationAcceptances = 0;
+  private publicationWake = 0;
   private staffSnapshotCache: StaffSnapshotCache = {};
 
   async alarm() {
     await this.processPublications();
   }
 
+  private async withPublicationAlarm<T>(accept: () => Promise<T>) {
+    this.publicationAcceptances++;
+    try {
+      // Arm durably before accepting a request, without shortening an existing retry alarm.
+      if (this.env.PUBLIC_SITE)
+        await this.ctx.storage.transaction(async (storage) => {
+          if ((await storage.getAlarm()) === null) await storage.setAlarm(Date.now() + 1000);
+        });
+      return await accept();
+    } finally {
+      this.publicationAcceptances--;
+    }
+  }
+
+  private wakePublications() {
+    this.publicationWake++;
+    this.ctx.waitUntil(this.processPublications());
+  }
+
   private async processPublications() {
-    if (!this.env.PUBLIC_SITE) return;
+    const renderer = this.env.PUBLIC_SITE;
+    if (!renderer) return;
     if (this.publicationTask) return this.publicationTask;
     this.publicationTask = (async () => {
+      const deadline = Date.now() + 10_000;
+      const { storage } = this.ctx;
+      let retry = await storage.get<number | { jobId: string; retryAt: number }>('publicationRetryAt');
       // Arm before processing: eviction or a lost response cannot discard pending work.
-      await this.ctx.storage.setAlarm(Date.now() + 5000);
+      await storage.setAlarm(Date.now() + 5000);
       const { withEmDashRuntime } = await import('emdash/middleware');
       const environment = productEnvironmentProfileFromBindings(this.env).workerDeploymentTarget;
       const localPublicOrigin = this.env.LOCAL_PUBLIC_ORIGIN ?? 'http://127.0.0.1:4321/blackbox-records/';
@@ -220,24 +262,58 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
         !/^http:\/\/127\.0\.0\.1:(?:4321|4339)\/blackbox-records\/$/.test(localPublicOrigin)
       )
         throw new Error('Invalid Local public origin.');
-      const processed = await withEmDashRuntime((runtime) =>
-        processRuntimePublication({
+      await withEmDashRuntime(async (runtime) => {
+        const deps = {
           db: this.env.CMS_DB,
           bucket: this.env.MEDIA,
           commerce: this.env.COMMERCE_DB,
           environment,
-          renderer: this.env.PUBLIC_SITE!,
+          renderer,
           runtime,
           publicOrigin:
             environment === 'local'
               ? localPublicOrigin
               : `https://blackbox-records-web${environment === 'uat' ? '-uat' : ''}.pages.dev`,
-        }),
-      );
-      if (typeof processed === 'boolean')
-        await reconcileItemPublications(this.env.COMMERCE_DB, this.env.CMS_DB, environment);
-      if (!processed) await this.ctx.storage.deleteAlarm();
-      else if (typeof processed === 'number') await this.ctx.storage.setAlarm(Date.now() + processed);
+        };
+        let settled = 0;
+        const reconcile = () => reconcileItemPublications(deps.commerce, deps.db, environment);
+        while (Date.now() < deadline) {
+          const wake = this.publicationWake;
+          const job = await readNextRuntimePublication(deps.db, environment);
+          if (typeof retry === 'object' && retry.jobId === job?.id && retry.retryAt > Date.now()) {
+            await storage.setAlarm(retry.retryAt);
+            return;
+          }
+          if (retry !== undefined) {
+            await storage.delete('publicationRetryAt');
+            retry = undefined;
+          }
+          if (!job) {
+            await reconcile();
+            if (wake !== this.publicationWake) continue;
+            if (!this.publicationAcceptances) await storage.deleteAlarm();
+            // A submit can finish while the alarm deletion is in flight.
+            if (wake !== this.publicationWake || this.publicationAcceptances) await storage.setAlarm(Date.now() + 1000);
+            return;
+          }
+          if (settled >= 2 || Date.now() >= deadline) break;
+          const attempt = { job, heavy: false };
+          const result = await processRuntimePublication(deps, attempt);
+          if (typeof result === 'number') {
+            const retryAt = Date.now() + result;
+            await storage.transaction(async (transaction) => {
+              await transaction.put('publicationRetryAt', { jobId: job.id, retryAt });
+              await transaction.setAlarm(retryAt);
+            });
+            if (settled) await reconcile();
+            return;
+          }
+          settled++;
+          if (attempt.heavy) break;
+        }
+        await storage.setAlarm(Date.now() + 1000);
+        if (settled) await reconcile();
+      });
     })().finally(() => {
       this.publicationTask = undefined;
     });
@@ -556,12 +632,12 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
     )
       return new Response('Forbidden', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
     if (request.headers.get('Authorization')?.startsWith('Bearer ec_pat_') && !exportRead)
-      return new Response('Forbidden', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
+      return cmsForbidden(url.pathname);
     let identity: Awaited<ReturnType<typeof authenticate>> | undefined;
     try {
       if (!exportRead) identity = await authenticate(request);
     } catch {
-      return new Response('Forbidden', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
+      return cmsForbidden(url.pathname);
     }
     if (url.pathname === previewPath || url.pathname === '/_emdash/preview-release')
       return identity
@@ -583,6 +659,37 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
         const { withEmDashRuntime } = await import('emdash/middleware');
         return withEmDashRuntime(readReleaseCatalogNumbers);
       });
+    if (url.pathname === '/_emdash/api/blackbox/link-order') {
+      if (
+        !identity ||
+        identity.role < 30 ||
+        request.method !== 'PUT' ||
+        url.search ||
+        request.headers.get('Origin') !== url.origin ||
+        request.headers.get('X-EmDash-Request') !== '1'
+      )
+        return cmsStringProblemResponse(403, 'Forbidden');
+      let input: unknown;
+      try {
+        input = JSON.parse(await readBoundedText(request.body, 72 * 1024));
+      } catch {
+        return cmsStringProblemResponse(400, 'Invalid link order.', { code: 'invalid_order' });
+      }
+      try {
+        const { withEmDashRuntime } = await import('emdash/middleware');
+        const email = identity.email;
+        return await withEmDashRuntime((runtime) =>
+          writeStaffLinkOrder(input, {
+            runtime,
+            db: bindings.CMS_DB,
+            environment: productEnvironmentProfileFromBindings(bindings).workerDeploymentTarget,
+            email,
+          }),
+        );
+      } catch {
+        return cmsStringProblemResponse(503, 'The link order could not be saved.', { code: 'order_unavailable' });
+      }
+    }
     if (['/_emdash/api/blackbox/workspace', '/_emdash/api/blackbox/inventory-artwork'].includes(url.pathname)) {
       if (!identity || identity.role < 30 || request.method !== 'GET')
         return new Response('Forbidden', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
@@ -600,6 +707,8 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
             snapshotCache: this.staffSnapshotCache,
             readOpenPreorders,
             readPriceDrafts: () => readPriceDrafts(runtime, url.origin),
+            readOrderSummary: () => readStaffOrderSummary(bindings, new Date()),
+            readRecentlyShipped: (limit) => readStaffRecentlyShipped(bindings, limit),
           }),
         );
       } catch {
@@ -635,7 +744,7 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
       headers.set('Cache-Control', 'private, no-store');
       return new Response(response.body, { status: response.status, headers });
     }
-    if (url.pathname === '/_emdash/api/blackbox/publication-review') {
+    if (url.pathname === publicationReviewPath) {
       if (
         !identity ||
         identity.role < 30 ||
@@ -644,9 +753,15 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
         request.headers.get('Origin') !== url.origin ||
         request.headers.get('X-EmDash-Request') !== '1'
       )
-        return new Response('Forbidden', { status: 403 });
+        return cmsForbidden(url.pathname);
+      let input;
       try {
-        const input = publicationReviewSchema.parse(JSON.parse(await readBoundedText(request.body, 16384)));
+        input = publicationReviewSchema.parse(JSON.parse(await readBoundedText(request.body, 16384)));
+      } catch {
+        const detail = 'Review could not load. Check the selection and retry.';
+        return publicationProblem(400, 'invalid_publication_request', detail, detail);
+      }
+      try {
         const { withEmDashRuntime } = await import('emdash/middleware');
         const result = await withEmDashRuntime((runtime) =>
           reviewPublication(input, {
@@ -660,16 +775,13 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
           headers: { 'Cache-Control': 'private, no-store', 'X-Publication-Review-Reads': String(result.reads) },
         });
       } catch (error) {
-        return Response.json(
-          { error: error instanceof PublicationReviewConflict ? error.message : 'Review could not load. Retry.' },
-          {
-            status: error instanceof PublicationReviewConflict ? 409 : 400,
-            headers: { 'Cache-Control': 'private, no-store' },
-          },
-        );
+        if (error instanceof InvalidPublication)
+          return publicationProblem(409, error.code, error.message, error.message);
+        const detail = 'Review could not load. Retry.';
+        return publicationProblem(400, 'publication_unavailable', detail, detail);
       }
     }
-    if (url.pathname === '/_emdash/api/blackbox/content-publications') {
+    if (url.pathname === publicationSubmitPath) {
       if (
         !identity ||
         identity.role < 30 ||
@@ -678,41 +790,52 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
         request.headers.get('Origin') !== url.origin ||
         request.headers.get('X-EmDash-Request') !== '1'
       )
-        return new Response('Forbidden', { status: 403 });
-      if (!bindings.PUBLIC_SITE) return cmsStringProblemResponse(503, 'PUBLICATION_UNAVAILABLE');
+        return cmsForbidden(url.pathname);
+      let input;
       try {
-        const input = selectedPublicationSchema.parse(JSON.parse(await readBoundedText(request.body, 16384)));
+        input = selectedPublicationSchema.parse(JSON.parse(await readBoundedText(request.body, 16384)));
+      } catch {
+        return publicationProblem(
+          400,
+          'invalid_publication_request',
+          'INVALID_REQUEST',
+          'The publication request is invalid. Review the selection and retry.',
+        );
+      }
+      if (!bindings.PUBLIC_SITE) return publicationProblem(503, 'publication_unavailable', 'PUBLICATION_UNAVAILABLE');
+      try {
         // This path publishes editorial revisions only. Commerce availability and its
         // native lifecycle guard remain owned by the separate Selling operation.
-        await this.ctx.storage.setAlarm(Date.now() + 1000);
         const { withEmDashRuntime } = await import('emdash/middleware');
-        const accepted = await withEmDashRuntime((runtime) =>
-          acceptSelectedPublication(input, identity.email, {
-            runtime,
-            commerce: bindings.COMMERCE_DB,
-            db: bindings.CMS_DB,
-            bucket: bindings.MEDIA,
-            environment: productEnvironmentProfileFromBindings(bindings).workerDeploymentTarget,
-          }),
+        const accepted = await this.withPublicationAlarm(() =>
+          withEmDashRuntime((runtime) =>
+            acceptSelectedPublication(input, identity.email, {
+              runtime,
+              commerce: bindings.COMMERCE_DB,
+              db: bindings.CMS_DB,
+              bucket: bindings.MEDIA,
+              environment: productEnvironmentProfileFromBindings(bindings).workerDeploymentTarget,
+            }),
+          ),
         );
-        this.ctx.waitUntil(this.processPublications().finally(() => this.ctx.storage.setAlarm(Date.now() + 1000)));
+        this.wakePublications();
         return Response.json(accepted, { status: 202, headers: { 'Cache-Control': 'private, no-store' } });
       } catch (error) {
-        const status = error instanceof InvalidPublication ? 409 : 503;
-        return cmsStringProblemResponse(status, 'PUBLICATION_UNAVAILABLE', {
-          code: error instanceof InvalidPublication ? 'publication_conflict' : 'publication_unavailable',
-        });
+        if (error instanceof InvalidPublication)
+          return publicationProblem(409, error.code, 'PUBLICATION_UNAVAILABLE', error.message);
+        return publicationProblem(503, 'publication_unavailable', 'PUBLICATION_UNAVAILABLE');
       }
     }
     const mutation = /^\/_emdash\/api\/content\/([a-z_]+)\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(url.pathname);
     if (mutation && !['GET', 'HEAD'].includes(request.method)) {
       let pending;
       try {
-        pending = await bindings.CMS_DB.prepare(
-          "SELECT id FROM _blackbox_publications WHERE status = 'pending' AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_type(request_json, '$.records') = 'array' THEN json_extract(request_json, '$.records') ELSE json_array(json(request_json)) END) WHERE json_extract(value, '$.collection') = ? AND json_extract(value, '$.recordId') = ?) LIMIT 1",
-        )
-          .bind(mutation[1], mutation[2])
-          .first();
+        pending = await hasPendingPublication(
+          bindings.CMS_DB,
+          productEnvironmentProfileFromBindings(bindings).workerDeploymentTarget,
+          mutation[1],
+          mutation[2],
+        );
       } catch {
         return cmsStringProblemResponse(503, 'PUBLICATION_STATUS_UNAVAILABLE');
       }
@@ -763,9 +886,7 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
         db: bindings.CMS_DB,
         environment,
         identity,
-        onAccepted: () => {
-          this.ctx.waitUntil(this.processPublications().finally(() => this.ctx.storage.setAlarm(Date.now() + 1000)));
-        },
+        onAccepted: () => this.wakePublications(),
         fetchCms: (path: string): Promise<Response> => {
           const headers = new Headers(request.headers);
           headers.delete('Content-Length');
@@ -773,14 +894,14 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
           return this.fetch(new Request(new URL(path, url), { headers }));
         },
       };
-      if (request.method === 'POST') await this.ctx.storage.setAlarm(Date.now() + 1000);
-      return url.pathname === itemArtworkPath
-        ? handleItemArtwork(request, {
-            ...context,
-            bucket: bindings.MEDIA,
-            profile: productEnvironmentProfileFromBindings(bindings),
-          })
-        : handlePublicationRequest(request, { ...context, bucket: bindings.MEDIA });
+      if (url.pathname === itemArtworkPath)
+        return handleItemArtwork(request, {
+          ...context,
+          bucket: bindings.MEDIA,
+          profile: productEnvironmentProfileFromBindings(bindings),
+        });
+      const handlePublication = () => handlePublicationRequest(request, { ...context, bucket: bindings.MEDIA });
+      return request.method === 'POST' ? this.withPublicationAlarm(handlePublication) : handlePublication();
     }
     // Staff uses the supported REST contract; alternate writers and setup remain unavailable.
     if (!isSupportedCmsApiRequest(request)) {

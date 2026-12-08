@@ -2,6 +2,7 @@ import { readCheckoutOrder, isAwaitingStock } from './read-checkout-order';
 import { readRecentCheckoutOrders, type ReadRecentCheckoutOrdersQuery } from './read-recent-checkout-orders';
 import { createPaidOrderDeliveryId, type PaidOrderDeliverySummary } from './paid-order-delivery';
 import { processPaidOrderDelivery } from './paid-order-delivery-processing';
+import { athensToday } from '../../../domain/commerce';
 import {
   readPaidCheckoutFulfillment,
   type CheckoutOrderRecord,
@@ -16,6 +17,7 @@ import {
   createPrismaClient,
   PrismaOrderStateRepository,
   PrismaStockRepository,
+  readStaffOrderSummaryRows,
 } from '../../../infrastructure/persistence/prisma';
 
 export type InternalOrderRead = {
@@ -27,6 +29,84 @@ export type InternalOrderRead = {
 
 export type SetOrderDispatchResult =
   { kind: 'updated'; read: InternalOrderRead } | { kind: 'not_found' | 'not_ready' | 'conflict' };
+
+type StaffOrderCount = { total: true; count: number } | { total: false; atLeast: number };
+
+export type StaffOrderSummary = {
+  toShip:
+    | { kind: 'empty' }
+    | { kind: 'unconfirmed' }
+    | { kind: 'ready'; count: StaffOrderCount; oldest: { kind: 'known'; paidAt: string } | { kind: 'unknown' } };
+  waitingForStock: StaffOrderCount;
+  needsReview: StaffOrderCount;
+};
+
+function staffOrderCount(count: number, incomplete: boolean): StaffOrderCount {
+  return incomplete ? { total: false, atLeast: count } : { total: true, count };
+}
+
+export async function readStaffOrderSummary(bindings: AppBindings, now: Date): Promise<StaffOrderSummary> {
+  const { candidates, morePaid, needsReview, moreNeedsReview } = await readStaffOrderSummaryRows(
+    bindings.COMMERCE_DB,
+    athensToday(now),
+  );
+  const ready = candidates.filter(({ bucket }) => bucket === 'ready');
+  const waiting = candidates.filter(({ bucket }) => bucket === 'waiting');
+  const incomplete = morePaid || ready.length + waiting.length < candidates.length;
+  const firstPossibleReady = candidates.find(({ bucket }) => bucket !== 'waiting');
+  const paidAt = firstPossibleReady?.bucket === 'ready' && firstPossibleReady.paidAt;
+  const oldest = paidAt ? new Date(paidAt) : null;
+  let toShip: StaffOrderSummary['toShip'] = { kind: incomplete ? 'unconfirmed' : 'empty' };
+  if (ready.length) {
+    toShip = {
+      kind: 'ready',
+      count: staffOrderCount(ready.length, incomplete),
+      oldest:
+        oldest && Number.isFinite(oldest.getTime())
+          ? { kind: 'known', paidAt: oldest.toISOString() }
+          : { kind: 'unknown' },
+    };
+  }
+  return {
+    toShip,
+    waitingForStock: staffOrderCount(waiting.length, incomplete),
+    needsReview: staffOrderCount(needsReview, moreNeedsReview),
+  };
+}
+
+export type StaffRecentlyShipped = {
+  kind: 'orders_shipped';
+  finishedAt: string;
+  orderCount: number;
+  shippingEmail: 'delivered' | 'partly_delivered' | 'not_delivered';
+};
+
+export async function readStaffRecentlyShipped(bindings: AppBindings, limit: number): Promise<StaffRecentlyShipped[]> {
+  const dispatchLimit = 50;
+  const repository = new D1OrderDispatchRepository(bindings.COMMERCE_DB);
+  const dispatches = await repository.listRecentlyShipped(dispatchLimit + 1);
+  const groups = new Map<string, { shippedAt: string; orderCount: number; delivered: number }>();
+  // Dispatch has no batch ID. Only merge marks made by the same operator at the same instant.
+  for (const [index, dispatch] of dispatches.entries()) {
+    const key = JSON.stringify([dispatch.shippedAt, dispatch.updatedBy]);
+    const group = groups.get(key);
+    if (!group && groups.size === limit) break;
+    // shortcut: exact counts cover up to 50 dispatch rows, add a durable batch summary if bulk dispatch needs more.
+    if (index === dispatchLimit) throw new Error('Shipment group exceeds the read limit.');
+    if (group) {
+      group.orderCount++;
+      group.delivered += dispatch.emailDelivered;
+    } else {
+      groups.set(key, { shippedAt: dispatch.shippedAt, orderCount: 1, delivered: dispatch.emailDelivered });
+    }
+  }
+  return [...groups.values()].map(({ shippedAt, orderCount, delivered }) => ({
+    kind: 'orders_shipped',
+    finishedAt: new Date(shippedAt).toISOString(),
+    orderCount,
+    shippingEmail: delivered === orderCount ? 'delivered' : delivered === 0 ? 'not_delivered' : 'partly_delivered',
+  }));
+}
 
 export function createInternalOrderServices(bindings: AppBindings) {
   const prisma = createPrismaClient(bindings);

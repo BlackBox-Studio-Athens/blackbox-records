@@ -1,12 +1,29 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
+import { createRequestScopedDb } from '@emdash-cms/cloudflare/db/d1';
 import { beforeAll, expect, it } from 'vitest';
+import { runMigrations } from 'emdash/db';
 import type { EmDashRuntime } from 'emdash/middleware';
 import { readStaffWorkspace } from '../../../src/cms/staff-workspace';
 import { currentPublicationKey } from '../../../src/cms/published-storage';
 import { createPrismaClient } from '../../../src/infrastructure/persistence/prisma';
 import { readPreorderProjection } from '../../../src/interfaces/http/routes/preorder-projection-push';
 
-beforeAll(() => applyD1Migrations(env.TEST_CMS_DB, env.TEST_CMS_MIGRATIONS));
+beforeAll(async () => {
+  await applyD1Migrations(env.TEST_CMS_DB, env.TEST_CMS_MIGRATIONS);
+  const scoped = createRequestScopedDb({
+    config: { binding: 'TEST_CMS_DB', session: 'primary-first' },
+    isAuthenticated: true,
+    isWrite: true,
+    cookies: { get: () => undefined, set: () => undefined },
+    url: new URL('http://127.0.0.1'),
+  });
+  if (!scoped) throw new Error('Native D1 adapter unavailable');
+  try {
+    await runMigrations(scoped.db);
+  } finally {
+    await scoped.db.destroy();
+  }
+});
 
 it('exposes an open, buyable shopper pre-order on the existing staff selling record', async () => {
   const prisma = createPrismaClient(env);

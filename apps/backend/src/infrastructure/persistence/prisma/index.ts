@@ -2,7 +2,7 @@ export { D1CatalogOperationRepository } from './d1-catalog-operation-repository'
 export { createPrismaClient, createPrismaClientScope } from './create-prisma-client';
 export { D1OperatorStockRepository } from './d1-operator-stock-repository';
 export { PrismaItemAvailabilityRepository } from './prisma-item-availability-repository';
-export { PrismaOrderStateRepository } from './prisma-order-state-repository';
+export { PrismaOrderStateRepository, readStaffOrderSummaryRows } from './prisma-order-state-repository';
 export { PrismaStoreItemOptionRepository } from './prisma-store-item-option-repository';
 export { PrismaStockChangeRepository } from './prisma-stock-change-repository';
 export { PrismaStockCountRepository } from './prisma-stock-count-repository';

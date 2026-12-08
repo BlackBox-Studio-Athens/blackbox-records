@@ -133,39 +133,45 @@ export function usePublicationPolling(pendingKey: string, refresh: () => Promise
   useEffect(() => {
     setPaused(false);
     if (!pendingKey) return;
-    const started = Date.now();
-    let timer: ReturnType<typeof setTimeout>;
-    let stopped = false;
-    const schedule = () => {
-      if (stopped) return;
-      const elapsed = Date.now() - started;
-      if (elapsed >= 30 * 60_000) {
-        setPaused(true);
-        return;
-      }
-      timer = setTimeout(
-        () => {
-          if (document.visibilityState === 'visible' && navigator.onLine) void check().finally(schedule);
-          else schedule();
-        },
-        elapsed < 60_000 ? 2000 : 30_000,
-      );
-    };
-    const returned = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) void check();
-    };
-    schedule();
-    document.addEventListener('visibilitychange', returned);
-    window.addEventListener('focus', returned);
-    window.addEventListener('online', returned);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', returned);
-      window.removeEventListener('focus', returned);
-      window.removeEventListener('online', returned);
-    };
+    return watchPublication(check, () => setPaused(true));
   }, [pendingKey, check]);
 
   return { check, checking, paused };
+}
+
+/** Fast then slow: sub-second reads while a short job usually settles, then 2 s, then 30 s. */
+export const publicationPollDelay = (elapsed: number) => (elapsed < 10_000 ? 500 : elapsed < 60_000 ? 2000 : 30_000);
+
+/**
+ * Reads until `stop` is called, skipping while hidden or offline and reading at once on return.
+ * After 30 minutes it calls `onPaused` and stops. `check` keeps one read in flight.
+ */
+export function watchPublication(check: () => Promise<void>, onPaused: () => void): () => void {
+  const started = Date.now();
+  let timer: ReturnType<typeof setTimeout>;
+  let stopped = false;
+  const available = () => document.visibilityState === 'visible' && navigator.onLine;
+  const schedule = () => {
+    if (stopped) return;
+    const elapsed = Date.now() - started;
+    if (elapsed >= 30 * 60_000) return onPaused();
+    timer = setTimeout(() => {
+      if (available()) void check().finally(schedule);
+      else schedule();
+    }, publicationPollDelay(elapsed));
+  };
+  const returned = () => {
+    if (available()) void check();
+  };
+  schedule();
+  document.addEventListener('visibilitychange', returned);
+  window.addEventListener('focus', returned);
+  window.addEventListener('online', returned);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', returned);
+    window.removeEventListener('focus', returned);
+    window.removeEventListener('online', returned);
+  };
 }

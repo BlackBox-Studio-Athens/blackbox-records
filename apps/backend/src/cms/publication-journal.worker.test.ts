@@ -1,6 +1,12 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, expect, test } from 'vitest';
-import { readPublication, requestPublication } from './publication-journal';
+import {
+  readLinkedStaffPublicationReceipts,
+  readPublication,
+  readRecentPublications,
+  readStaffPublicationReceipts,
+  requestPublication,
+} from './publication-journal';
 
 beforeAll(async () => {
   await applyD1Migrations(env.TEST_CMS_DB, env.TEST_CMS_MIGRATIONS);
@@ -50,4 +56,25 @@ test('rejects malformed requests and prevents Live without deployment evidence',
     env.TEST_CMS_DB.prepare("UPDATE _blackbox_publications SET status = 'live' WHERE id = ?").bind(input.id).run(),
   ).rejects.toThrow();
   expect((await readPublication(env.TEST_CMS_DB, 'local', input.id))?.status).toBe('pending');
+});
+
+test('excludes CI-owned pending rows from Staff status reads', async () => {
+  const db = env.TEST_CMS_DB;
+  const runtime = crypto.randomUUID();
+  const ci = crypto.randomUUID();
+  for (const id of [runtime, ci])
+    await requestPublication(db, {
+      id,
+      environment: 'local',
+      actorEmail: 'operator@example.com',
+      requestedRevision: 'live-revision-three',
+    });
+  await db.prepare('UPDATE _blackbox_publications SET ci_run_id = ? WHERE id = ?').bind('runtime', runtime).run();
+  await db.prepare('UPDATE _blackbox_publications SET ci_run_id = ? WHERE id = ?').bind('legacy-ci', ci).run();
+  const [pending] = await readStaffPublicationReceipts(db, 'local');
+  for (const rows of [pending!.results, await readRecentPublications(db, 'local')]) {
+    expect(rows.map(({ id }) => id)).toContain(runtime);
+    expect(rows.map(({ id }) => id)).not.toContain(ci);
+  }
+  expect((await readLinkedStaffPublicationReceipts(db, 'local', [runtime, ci])).map(({ id }) => id)).toEqual([runtime]);
 });

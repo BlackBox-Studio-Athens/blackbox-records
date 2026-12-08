@@ -39,7 +39,7 @@ const resultSchema = z
   })
   .strict()
   .openapi('CatalogItemPublishResult');
-const detailSchema = z
+const detailBase = z
   .object({
     expectedRevision: z.number().int().positive(),
     cmsRevision: z.string(),
@@ -50,10 +50,20 @@ const detailSchema = z
     availability: z.enum(['published', 'withheld', 'retired']),
     pending: catalogItemPublishSchema.nullable(),
     operationStatus: z.enum(['pending', 'completed', 'needs_review']).nullable().optional(),
-    publicationStatus: z.enum(['pending', 'live', 'failed']).nullable().optional(),
     ...hypermediaMetadataShape,
   })
-  .strict()
+  .strict();
+const publicationTime = z.int().nonnegative();
+const detailSchema = z
+  .discriminatedUnion('publicationStatus', [
+    detailBase.extend({ publicationStatus: z.null(), startedAt: publicationTime.nullable() }),
+    detailBase.extend({ publicationStatus: z.enum(['pending', 'live']), startedAt: publicationTime }),
+    detailBase.extend({
+      publicationStatus: z.literal('failed'),
+      startedAt: publicationTime,
+      failedAt: publicationTime.nullable(),
+    }),
+  ])
   .openapi('CatalogItemPublishDetail');
 const params = z.object({ variantId: z.string().regex(/^variant_[A-Za-z0-9_-]+$/) });
 const errors = {
@@ -105,6 +115,9 @@ export function registerInternalPublicationRoutes(app: AppOpenApi) {
           where: { variantId: record.variantId, kind: 'item_publish', status: { not: 'completed' } },
         });
         const retained = pending && (await new D1CatalogOperationRepository(context.env.COMMERCE_DB).find(pending.id));
+        const receipt = retained?.results.publicationId
+          ? await cms.readPublication(retained.results.publicationId)
+          : null;
         const requiresLiveConfirmation =
           productEnvironmentProfileFromBindings(context.env).workerDeploymentTarget === 'prd';
         const detail = detailSchema.parse({
@@ -113,9 +126,9 @@ export function registerInternalPublicationRoutes(app: AppOpenApi) {
           availability: record.catalogAvailability,
           requiresLiveConfirmation,
           operationStatus: retained?.status ?? null,
-          publicationStatus: retained?.results.publicationId
-            ? (await cms.readPublication(retained.results.publicationId)).status
-            : null,
+          publicationStatus: receipt?.status ?? null,
+          startedAt: retained && pending ? pending.createdAt.getTime() : null,
+          ...(receipt?.status === 'failed' ? { failedAt: receipt.completedAt ?? null } : {}),
           pending: retained?.results.cmsRevision
             ? {
                 operationId: retained.id,

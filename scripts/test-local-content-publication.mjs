@@ -4,14 +4,21 @@ import { formattedProse } from './fixtures/prose.ts';
 import { editorialWriteData } from '../apps/staff/src/lib/backend/editorial-api.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  convertTypedValues,
+  legacyReleaseCatalogNumber,
+  parseCatalogNumber,
+} from '../packages/content-model/src/index.ts';
 import sharp from 'sharp';
 
 const staff = process.env.PREVIEW_STAFF_ORIGIN || 'http://127.0.0.1:8787';
 const site = `${process.env.PREVIEW_PUBLIC_ORIGIN || 'http://127.0.0.1:4321'}/blackbox-records`;
+const repository = fileURLToPath(new URL('../', import.meta.url));
 assert.ok(['http://127.0.0.1:8787', 'http://127.0.0.1:8799'].includes(staff));
 assert.ok(['http://127.0.0.1:4321/blackbox-records', 'http://127.0.0.1:4339/blackbox-records'].includes(site));
 const reviewCosts = [];
@@ -45,11 +52,48 @@ async function save(item, data, collection = 'artists') {
       path,
       {
         _rev: current._rev,
-        data: editorialWriteData({ ...(collection === 'artists' ? { bio_rich: null } : {}), ...data }),
+        data: writeData(collection, item, data),
       },
       'PUT',
     )
   ).data;
+}
+
+function writeData(collection, item, data) {
+  const { data: fields, problems } = convertTypedValues(collection, {
+    ...(collection === 'artists' ? { bio_rich: null } : {}),
+    ...data,
+  });
+  assert.deepEqual(problems, [], `Invalid legacy data for ${item.slug}`);
+  if (collection === 'distro') delete fields.group;
+  if (collection === 'releases' && !parseCatalogNumber(fields.catalog_number))
+    fields.catalog_number = legacyReleaseCatalogNumber(item.slug);
+  return editorialWriteData(fields);
+}
+
+async function openJournal(item) {
+  const persist = process.env.PREVIEW_FIXTURE_PERSIST_TO ?? resolve(repository, 'apps/backend/.wrangler/state');
+  const dir = resolve(persist, 'v3/d1/miniflare-D1DatabaseObject');
+  for (const file of await readdir(dir)) {
+    if (!file.endsWith('.sqlite')) continue;
+    const path = resolve(dir, file);
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      const { count } = db
+        .prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name IN ('_blackbox_publications', 'ec_artists')")
+        .get();
+      if (
+        count === 2 &&
+        db
+          .prepare('SELECT 1 FROM ec_artists WHERE id = ? AND (draft_revision_id = ? OR live_revision_id = ?)')
+          .get(item.id, item.draftRevisionId ?? item.liveRevisionId, item.draftRevisionId ?? item.liveRevisionId)
+      )
+        return new DatabaseSync(path, { timeout: 5000 });
+    } finally {
+      db.close();
+    }
+  }
+  assert.fail('Could not locate the running Local CMS journal.');
 }
 
 async function findBySlug(collection, slug) {
@@ -64,7 +108,7 @@ async function findBySlug(collection, slug) {
   } while (cursor);
 }
 
-async function publish(item, saved, extra = [], inspectPreview = async () => {}) {
+async function publish(item, saved, extra = [], inspectPreview = async () => {}, previewOnly = []) {
   const started = performance.now();
   const input = {
     id: randomUUID(),
@@ -114,25 +158,54 @@ async function publish(item, saved, extra = [], inspectPreview = async () => {})
   });
   assert.equal(release.status, 204);
   assert.deepEqual(await api('blackbox/publications'), beforePreview, 'Review and preview never create a publication');
-  await api('blackbox/content-publications', input);
-  // Repeat the same request to exercise response-loss recovery without duplicate publication.
-  await api('blackbox/content-publications', input);
-  while (performance.now() - started < 60000) {
-    const { items } = await api('blackbox/publications');
-    const publication = items.find((entry) => entry.id === input.id);
-    assert.notEqual(publication?.status, 'failed', JSON.stringify(publication));
-    if (publication?.status === 'live') {
-      const html = await fetch(`${site}/artists/${item.slug}/`).then((response) => response.text());
-      assert.ok(html.includes(saved.item.data.genre));
-      if (saved.item.data.bio_rich) {
-        assert.match(html, /<strong>Bold description<\/strong>/);
-        assert.match(html, /href="https:\/\/example.com\/band"/);
+  if (previewOnly.length) input.records = input.records.filter(({ recordId }) => !previewOnly.includes(recordId));
+  const journal = await openJournal(saved.item);
+  const trace = `smoke_${input.id.replaceAll('-', '')}`;
+  // Capture short stages at the journal write without adding reads or writes to the deployed Worker.
+  try {
+    journal.exec(`
+      CREATE TABLE ${trace} (stage TEXT PRIMARY KEY, at_ms INTEGER);
+      CREATE TRIGGER ${trace}_stage AFTER UPDATE OF stage ON _blackbox_publications
+      WHEN NEW.environment = 'local' AND NEW.id = '${input.id}'
+        AND NEW.stage IN ('preparing', 'verifying', 'confirming')
+      BEGIN
+        INSERT OR IGNORE INTO ${trace} VALUES (NEW.stage, CAST(unixepoch('subsec') * 1000 AS INTEGER));
+      END;
+    `);
+    await api('blackbox/content-publications', input);
+    // Repeat the same request to exercise response-loss recovery without duplicate publication.
+    await api('blackbox/content-publications', input);
+    while (performance.now() - started < 60000) {
+      const publication = await api(`blackbox/publications/${input.id}`);
+      assert.notEqual(publication.status, 'failed', JSON.stringify(publication));
+      if (publication.status === 'live') {
+        const stages = Object.fromEntries(
+          journal
+            .prepare(`SELECT stage, at_ms FROM ${trace} ORDER BY rowid`)
+            .all()
+            .map(({ stage, at_ms }) => [stage, at_ms]),
+        );
+        assert.deepEqual(Object.keys(stages), ['preparing', 'verifying', 'confirming']);
+        const stageTimes = { queued: publication.requestedAt, ...stages, live: publication.completedAt };
+        console.log(JSON.stringify({ publicationId: input.id, entries: input.records.length, stageTimes }));
+        const html = await fetch(`${site}/artists/${item.slug}/`).then((response) => response.text());
+        assert.ok(html.includes(saved.item.data.genre));
+        if (saved.item.data.bio_rich) {
+          assert.match(html, /<strong>Bold description<\/strong>/);
+          assert.match(html, /href="https:\/\/example.com\/band"/);
+        }
+        return Math.round(performance.now() - started);
       }
-      return Math.round(performance.now() - started);
+      await setTimeout(500);
     }
-    await setTimeout(500);
+    assert.fail('Publication exceeded 60 seconds.');
+  } finally {
+    try {
+      journal.exec(`DROP TRIGGER IF EXISTS ${trace}_stage; DROP TABLE IF EXISTS ${trace};`);
+    } finally {
+      journal.close();
+    }
   }
-  assert.fail('Publication exceeded 60 seconds.');
 }
 
 // Opt-in to the disposable worktree fixture; never edits canonical or hosted commerce storage.
@@ -248,10 +321,11 @@ if (process.env.PREVIEW_FIXTURE_PERSIST_TO) {
     await proxy.dispose();
   }
 }
-const { items } = (await api('content/artists?limit=3')).data;
-assert.ok(items.length >= 2);
+const { items } = (await api('content/artists?limit=100')).data;
+const artists = items.filter((item) => item.liveRevisionId && !item.draftRevisionId);
+assert.ok(artists.length >= 2, 'The smoke needs two published Artists without private drafts.');
 const [selected, other] = await Promise.all(
-  items.slice(0, 2).map(async (item) => (await api(`content/artists/${item.id}`)).data.item),
+  artists.slice(0, 2).map(async (item) => (await api(`content/artists/${item.id}`)).data.item),
 );
 const tracklistExamples = [];
 const releaseDetails = {
@@ -274,12 +348,12 @@ function assertReleaseDetails(html) {
 for (const [collection, slug, storeSlug, tracklist] of [
   [
     'releases',
-    'disintegration',
-    'disintegration-black-vinyl-lp',
+    'caregivers',
+    'caregivers-vinyl',
     {
       format: 'vinyl',
       sides: [
-        { label: 'A', tracks: [{ title: 'Local opening track', duration: '3:42' }] },
+        { label: 'A', tracks: [{ title: 'Local opening track', duration: 222 }] },
         { label: 'B', tracks: [{ title: 'Local closing track' }] },
       ],
     },
@@ -288,14 +362,17 @@ for (const [collection, slug, storeSlug, tracklist] of [
     'distro',
     'adolf-plays-the-jazz-form-follows-function-cd',
     'adolf-plays-the-jazz-form-follows-function-cd',
-    { format: 'cd', discs: [{ tracks: [{ title: 'Local cello improvisation', duration: '4:05' }] }] },
+    { discs: [{ tracks: [{ title: 'Local cello improvisation', duration: 245 }] }] },
   ],
 ]) {
   const item = await findBySlug(collection, slug);
   assert.ok(item, collection + '/' + slug);
   const original = (await api('content/' + collection + '/' + item.id)).data.item;
-  tracklistExamples.push({ collection, item: original, storeSlug, tracklist });
+  const canRestore = ['new', 'used'].includes(original.data.product_condition);
+  tracklistExamples.push({ collection, item: original, storeSlug, tracklist, canRestore });
 }
+for (const item of [selected, other, ...tracklistExamples.map(({ item }) => item)])
+  assert.ok(item.liveRevisionId && !item.draftRevisionId, `Refusing to overwrite an existing draft for ${item.slug}`);
 const releaseExample = tracklistExamples.find((example) => example.collection === 'releases');
 for (const details of [
   { ...releaseDetails, formats: ['Digital'], tracklist: releaseExample.tracklist },
@@ -309,7 +386,7 @@ for (const details of [
       collection: 'releases',
       id: releaseExample.item.id,
       slug: releaseExample.item.slug,
-      data: editorialWriteData({ ...releaseExample.item.data, ...details }),
+      data: writeData('releases', releaseExample.item, { ...releaseExample.item.data, ...details }),
     }),
     signal: AbortSignal.timeout(30000),
   });
@@ -354,9 +431,15 @@ for (const example of tracklistExamples) {
 }
 const marker = `Private draft ${randomUUID()}`;
 let primaryError;
+const touched = new Map();
+async function saveFixture(item, data, collection = 'artists') {
+  const saved = await save(item, data, collection);
+  touched.set(item.id, { item, collection, draftId: saved.item.draftRevisionId });
+  return saved;
+}
 try {
-  await save(other, { ...other.data, genre: marker });
-  const saved = await save(selected, {
+  await saveFixture(other, { ...other.data, genre: marker });
+  const saved = await saveFixture(selected, {
     ...selected.data,
     bio_rich: formattedProse,
     genre: `Publication check ${randomUUID()}`,
@@ -364,11 +447,13 @@ try {
   const tracklistRecords = [];
   for (const example of tracklistExamples) {
     const before = await fetch(site + '/store/' + example.storeSlug + '/').then((response) => response.text());
-    const edited = await save(
+    const edited = await saveFixture(
       example.item,
       {
         ...example.item.data,
         tracklist: example.tracklist,
+        // A legacy offer without a condition can be previewed, but its original cannot be republished.
+        product_condition: example.canRestore ? example.item.data.product_condition : 'new',
         ...(example.collection === 'releases' ? releaseDetails : {}),
       },
       example.collection,
@@ -378,47 +463,55 @@ try {
     assert.equal(privateHtml.includes('Local opening track'), before.includes('Local opening track'));
     assert.equal(privateHtml.includes('Local cello improvisation'), before.includes('Local cello improvisation'));
   }
-  const elapsedMs = await publish(selected, saved, tracklistRecords, async (document) => {
-    for (const example of tracklistExamples) {
-      const response = await fetch(
-        new URL('/blackbox-records/store/' + example.storeSlug + '/?__preview=' + document.context, document.url),
-      );
-      assert.equal(response.status, 200);
-      const html = await response.text();
-      assert.ok(html.includes('Tracklist'));
-      assert.ok(html.includes(example.tracklist.format === 'cd' ? 'Local cello improvisation' : 'Local opening track'));
-      if (example.collection === 'distro') {
-        const hasBandcamp = Boolean(example.item.data.bandcamp_embed_url);
-        const hasTidal = Boolean(example.item.data.tidal_url);
-        if (hasBandcamp || hasTidal) {
-          assert.ok(
-            html.includes(`data-music-streaming-service-embedded-player-release-id="distro:${example.item.slug}"`),
-          );
-          if (hasBandcamp) assert.ok(html.includes('data-music-streaming-service-embedded-player-bandcamp-embed-url='));
-          if (hasTidal) assert.ok(html.includes('data-music-streaming-service-embedded-player-tidal-embed-url='));
-        } else {
-          assert.doesNotMatch(html, /data-music-streaming-service-embedded-player-release-id="distro:/);
-        }
-        assert.doesNotMatch(html, /<iframe\b/i, 'Preview keeps provider players inert until Listen is activated.');
-      }
-      if (example.tracklist.format === 'vinyl') {
-        assert.ok(html.includes('Side B'));
-        assert.ok(html.includes('B1'));
-        const release = await fetch(
-          new URL(`/blackbox-records/releases/${example.item.slug}/?__preview=${document.context}`, document.url),
+  const previewOnly = tracklistExamples.filter((example) => !example.canRestore).map(({ item }) => item.id);
+  const elapsedMs = await publish(
+    selected,
+    saved,
+    tracklistRecords,
+    async (document) => {
+      for (const example of tracklistExamples) {
+        const response = await fetch(
+          new URL('/blackbox-records/store/' + example.storeSlug + '/?__preview=' + document.context, document.url),
         );
-        assert.equal(release.status, 200);
-        const releaseHtml = await release.text();
-        assertReleaseDetails(releaseHtml);
-        assert.ok(releaseHtml.includes('Local preview single'));
-        assert.ok(releaseHtml.includes('Local preview clip'));
-        assert.ok(releaseHtml.includes('youtube-nocookie.com/embed/1sp213QHLX0'));
+        assert.equal(response.status, 200);
+        const html = await response.text();
+        assert.ok(html.includes('Tracklist'));
+        assert.ok(html.includes(example.collection === 'distro' ? 'Local cello improvisation' : 'Local opening track'));
+        if (example.collection === 'distro') {
+          const hasBandcamp = Boolean(example.item.data.bandcamp_embed_url);
+          const hasTidal = Boolean(example.item.data.tidal_url);
+          if (hasBandcamp || hasTidal) {
+            assert.ok(
+              html.includes(`data-music-streaming-service-embedded-player-release-id="distro:${example.item.slug}"`),
+            );
+            if (hasBandcamp)
+              assert.ok(html.includes('data-music-streaming-service-embedded-player-bandcamp-embed-url='));
+            if (hasTidal) assert.ok(html.includes('data-music-streaming-service-embedded-player-tidal-embed-url='));
+          } else {
+            assert.doesNotMatch(html, /data-music-streaming-service-embedded-player-release-id="distro:/);
+          }
+          assert.doesNotMatch(html, /<iframe\b/i, 'Preview keeps provider players inert until Listen is activated.');
+        }
+        if (example.tracklist.format === 'vinyl') {
+          assert.ok(html.includes('Side B'));
+          assert.ok(html.includes('B1'));
+          const release = await fetch(
+            new URL(`/blackbox-records/releases/${example.item.slug}/?__preview=${document.context}`, document.url),
+          );
+          assert.equal(release.status, 200);
+          const releaseHtml = await release.text();
+          assertReleaseDetails(releaseHtml);
+          assert.ok(releaseHtml.includes('Local preview single'));
+          assert.ok(releaseHtml.includes('Local preview clip'));
+          assert.ok(releaseHtml.includes('youtube-nocookie.com/embed/1sp213QHLX0'));
+        }
       }
-    }
-  });
-  for (const example of tracklistExamples) {
+    },
+    previewOnly,
+  );
+  for (const example of tracklistExamples.filter((example) => example.canRestore)) {
     const html = await fetch(site + '/store/' + example.storeSlug + '/').then((response) => response.text());
-    assert.ok(html.includes(example.tracklist.format === 'cd' ? 'Local cello improvisation' : 'Local opening track'));
+    assert.ok(html.includes(example.collection === 'distro' ? 'Local cello improvisation' : 'Local opening track'));
     if (example.collection === 'distro') {
       const reloaded = (await api(`content/distro/${example.item.id}`)).data.item;
       assert.equal(reloaded.data.bandcamp_embed_url, example.item.data.bandcamp_embed_url);
@@ -442,19 +535,27 @@ try {
   assert.ok(!unrelated.includes(marker), 'Unrelated draft leaked to the public site.');
   const second = (await api(`content/artists/${other.id}`)).data;
   const latest = (await api(`content/artists/${selected.id}`)).data;
-  const released = await save(
-    releaseExample.item,
-    { ...releaseExample.item.data, ...releaseDetails, tracklist: releaseExample.tracklist, release_date: '2000-01-01' },
-    'releases',
-  );
-  const batchElapsedMs = await publish(selected, latest, [
-    { collection: 'artists', recordId: other.id, expectedRevision: second._rev },
-    { collection: 'releases', recordId: releaseExample.item.id, expectedRevision: released._rev },
-  ]);
-  for (const path of ['releases', 'app-shell-overlay/releases']) {
-    const response = await fetch(`${site}/${path}/${releaseExample.item.slug}/`);
-    assert.equal(response.status, 200);
-    assertReleaseDetails(await response.text());
+  const batchRecords = [{ collection: 'artists', recordId: other.id, expectedRevision: second._rev }];
+  if (releaseExample.canRestore) {
+    const released = await saveFixture(
+      releaseExample.item,
+      {
+        ...releaseExample.item.data,
+        ...releaseDetails,
+        tracklist: releaseExample.tracklist,
+        release_date: '2000-01-01',
+      },
+      'releases',
+    );
+    batchRecords.push({ collection: 'releases', recordId: releaseExample.item.id, expectedRevision: released._rev });
+  }
+  const batchElapsedMs = await publish(selected, latest, batchRecords);
+  if (releaseExample.canRestore) {
+    for (const path of ['releases', 'app-shell-overlay/releases']) {
+      const response = await fetch(`${site}/${path}/${releaseExample.item.slug}/`);
+      assert.equal(response.status, 200);
+      assertReleaseDetails(await response.text());
+    }
   }
   const together = await fetch(`${site}/artists/${other.slug}/`).then((response) => response.text());
   assert.ok(together.includes(marker), 'Selected batch record did not go live.');
@@ -466,6 +567,7 @@ try {
       idempotency: true,
       reviewCmsReads: reviewCosts,
       combinedPreview: true,
+      previewOnly: tracklistExamples.filter((example) => !example.canRestore).map(({ item }) => item.slug),
     }),
   );
 } catch (error) {
@@ -474,35 +576,54 @@ try {
 
 let cleanupError;
 try {
-  const restoredOther = await save(other, other.data);
-  const restored = await save(selected, selected.data);
-  const restoredTracks = [];
-  for (const example of tracklistExamples) {
-    const restored = await save(
-      example.item,
-      {
-        ...example.item.data,
-        tracklist: example.item.data.tracklist ?? null,
-        ...(example.collection === 'releases'
-          ? {
-              singles: example.item.data.singles ?? [],
-              clips: example.item.data.clips ?? [],
-              body: example.item.data.body ?? [],
-            }
-          : {}),
-      },
-      example.collection,
-    );
-    restoredTracks.push({
-      collection: example.collection,
-      recordId: example.item.id,
-      expectedRevision: restored._rev,
-    });
+  const restored = [];
+  let restoredArtist;
+  for (const { item, collection, draftId } of touched.values()) {
+    const path = `content/${collection}/${item.id}`;
+    const current = (await api(path)).data;
+    if (current.item.liveRevisionId === item.liveRevisionId) {
+      if (!current.item.draftRevisionId) continue;
+      assert.equal(current.item.draftRevisionId, draftId, `A different draft exists for ${item.slug}`);
+      // Selling-linked entries can reject native discard. Detach exactly the draft this smoke saved.
+      const journal = await openJournal((await api(`content/artists/${selected.id}`)).data.item);
+      try {
+        const cleared = journal
+          .prepare(
+            `UPDATE ec_${collection} SET draft_revision_id = NULL, version = version + 1
+          WHERE id = ? AND live_revision_id = ? AND draft_revision_id = ?`,
+          )
+          .run(item.id, item.liveRevisionId, draftId);
+        assert.equal(Number(cleared.changes), 1, `Could not discard the smoke draft for ${item.slug}`);
+      } finally {
+        journal.close();
+      }
+      continue;
+    }
+    const original = { ...item.data };
+    if (collection !== 'artists') original.tracklist ??= null;
+    if (collection === 'releases') {
+      original.singles ??= [];
+      original.clips ??= [];
+      original.body ??= [];
+    }
+    const saved = await save(item, original, collection);
+    if (item.id === selected.id) restoredArtist = saved;
+    else restored.push({ collection, recordId: item.id, expectedRevision: saved._rev });
   }
-  await publish(selected, restored, [
-    { collection: 'artists', recordId: other.id, expectedRevision: restoredOther._rev },
-    ...restoredTracks,
-  ]);
+  if (restoredArtist) await publish(selected, restoredArtist, restored);
+  else assert.equal(restored.length, 0, 'Fixture publication changed entries without the selected Artist.');
+  for (const { item, collection } of touched.values()) {
+    const restored = (await api(`content/${collection}/${item.id}`)).data.item;
+    assert.equal(restored.draftRevisionId, null, `Smoke draft remains for ${item.slug}`);
+    const editedFields =
+      collection === 'artists'
+        ? ['genre', 'bio_rich']
+        : ['tracklist', 'product_condition', ...Object.keys(releaseDetails)];
+    for (const field of editedFields) {
+      const empty = ['singles', 'clips', 'body'].includes(field) ? [] : null;
+      assert.deepEqual(restored.data[field] ?? empty, item.data[field] ?? empty, `${item.slug}.${field}`);
+    }
+  }
 } catch (error) {
   cleanupError = error;
 }

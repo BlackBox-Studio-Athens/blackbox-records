@@ -38,7 +38,12 @@ const htmlTitle =
     <a class="accessibility-skip-to-content-link" href="#main">
       Skip to workspace
     </a>
-    <StaffShell title={pageTitle} environment={import.meta.env.PUBLIC_STAFF_ENVIRONMENT} client:load>
+    <StaffShell
+      title={pageTitle}
+      environment={import.meta.env.PUBLIC_STAFF_ENVIRONMENT}
+      path={Astro.url.pathname}
+      client:load
+    >
       <slot />
     </StaffShell>
   </body>

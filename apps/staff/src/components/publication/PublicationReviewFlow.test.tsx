@@ -1,6 +1,8 @@
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { PublicationReview } from '@blackbox/content-model';
-import { directPublicationSelection, publicationPreviewDestination } from './PublicationReviewFlow';
+import PublicationReviewFlow, { directPublicationSelection } from './PublicationReviewFlow';
+import { publicationPreviewDestination } from './review-phase';
 
 const review: PublicationReview = {
   baseline: 'a'.repeat(64),
@@ -79,4 +81,38 @@ it('allows direct publication only for changed, issue-free records with saved re
       entries: changed.entries.map((entry, index) => (index ? entry : { ...entry, expectedRevision: '' })),
     }),
   ).toBeNull();
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+it('mounts for a ready entry, with and without item steps kept from an earlier visit', () => {
+  const kept = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => kept.set(key, value),
+    removeItem: (key: string) => kept.delete(key),
+  });
+  const mount = () =>
+    renderToStaticMarkup(
+      <PublicationReviewFlow
+        base=""
+        intent="publish"
+        records={[{ collection: 'artists', recordId: 'artist', expectedRevision: 'revision' }]}
+        onBack={() => {}}
+      />,
+    );
+  expect(mount()).toContain('Publishing this item');
+  kept.set(
+    'blackbox-selling-run-editor:',
+    JSON.stringify({
+      'artists/artist': {
+        title: '',
+        commerce: { variantId: 'variant_1' },
+        records: [],
+        steps: [{ step: 'content', status: 'failed', message: 'The website update was not accepted.' }],
+        contentRequest: null,
+      },
+    }),
+  );
+  expect(mount()).toContain('The website update was not accepted.');
 });

@@ -7,6 +7,7 @@ import { Field, FieldLabel, FieldError } from '../ui/field';
 import { Button } from '../ui/button';
 import {
   editorialRequest,
+  readStaffPicker,
   type EditorialList,
   type EditorialMedia,
   type EditorialRecord,
@@ -84,15 +85,21 @@ function RecordPicker({
     setBusy(true);
     setMessage('');
     try {
+      const q = query.trim();
       const params = new URLSearchParams({ limit: '25' });
-      if (query.trim()) params.set('q', query.trim());
+      if (q) params.set('q', q);
       if (next) params.set('cursor', next);
-      // The native list carries a release's published Artist; the Staff workspace list carries the saved one.
-      const path =
+      // The native list carries a release's published Artist; the Staff picker read carries the saved one and
+      // skips the website-state checks. Its window can come back empty with a cursor, so the search goes on.
+      const page: { items: Choice[]; nextCursor?: string | undefined } =
         collection === 'releases'
-          ? `blackbox/workspace?collection=releases&${params}`
-          : `content/${collection}?${params}`;
-      const page = await editorialRequest<EditorialList<Choice>>(base, path);
+          ? await readStaffPicker(base, {
+              collection,
+              limit: 25,
+              ...(q ? { q } : {}),
+              ...(next ? { cursor: next } : {}),
+            })
+          : await editorialRequest<EditorialList<Choice>>(base, `content/${collection}?${params}`);
       if (request !== requestSequence.current) return;
       const pageItems = filter ? page.items.filter(filter) : page.items;
       setItems((previous) => (next ? [...previous, ...pageItems] : pageItems));
@@ -211,7 +218,9 @@ function RecordPicker({
               </div>
             )}
             <CommandList aria-label={label}>
-              <CommandEmpty>{busy ? 'Loading' : 'No matches.'}</CommandEmpty>
+              <CommandEmpty>
+                {busy ? 'Loading' : cursor ? 'No matches yet. Show more to keep looking.' : 'No matches.'}
+              </CommandEmpty>
               {items.map((item) => (
                 <CommandItem
                   key={item.id}

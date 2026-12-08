@@ -23,7 +23,7 @@ import {
 const toEuros = (minor: number) => (minor / 100).toFixed(2);
 type Values = { amount: string; minimum: string; maximum: string };
 
-// Typed prices save as an EmDash draft; Publish changes applies them through the price command.
+// Typed prices save as an EmDash draft; Check and publish applies them through the price command.
 export default function ItemPriceEditor({
   variantId,
   backendBaseUrl,
@@ -173,7 +173,7 @@ export default function ItemPriceEditor({
         );
       }
       setError(false);
-      setMessage(initial && !chosenFormat ? 'Draft saved. Choose a format before publishing.' : '');
+      setMessage(initial && !chosenFormat ? 'Saved. Choose a format before publishing.' : '');
     } catch (caught) {
       setError(true);
       if (caught instanceof EditorialApiError && caught.status === 409) {
@@ -258,7 +258,7 @@ export default function ItemPriceEditor({
     ? 'An earlier first price is unfinished. Resume it before changing the price.'
     : blocked
       ? attemptRetained
-        ? `${blocked.reason} Publish changes checks and finishes it.`
+        ? `${blocked.reason} Check and publish checks and finishes it.`
         : `${blocked.reason} Ask a label administrator to review operation ${blocked.operationId ?? 'shown in history'}.`
       : null;
   return (
@@ -269,13 +269,12 @@ export default function ItemPriceEditor({
         </h2>
         {draft && (
           <Badge variant="outline" className="cms-state-warning border-current">
-            Not live yet
+            Unpublished change
           </Badge>
         )}
       </div>
       <p className="text-sm text-muted-foreground">
-        {blockedNote ??
-          'Saved as a draft the whole team can see. Shoppers see it only after you publish changes. Existing orders keep the price they were paid at.'}
+        {blockedNote ?? 'Shoppers see a new price only after you check and publish.'}
       </p>
       {editable && (
         <fieldset disabled={!loaded || busy || attemptRetained} className="grid min-w-0 gap-3">
@@ -387,9 +386,9 @@ export default function ItemPriceEditor({
           (saving
             ? 'Saving draft…'
             : attemptRetained
-              ? 'A publish attempt for this price is being confirmed. Publish changes finishes it.'
+              ? 'A publish attempt for this price is being confirmed. Check and publish finishes it.'
               : draft
-                ? 'Draft saved. Publish changes to make it live.'
+                ? 'Saved.'
                 : '')}
       </p>
     </section>

@@ -1,11 +1,10 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useState, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react';
 import { DraftProblemContext } from '../fields/draft-problems';
-import { Check, ChevronDown, Minus } from 'lucide-react';
+import { Check, ChevronDown, Minus, TriangleAlert } from 'lucide-react';
 import type { ContentValidation } from '../publication/content-validation';
 import { cn } from '../ui/utils';
 import { at } from './collection-cards';
-
-export type CardState = 'done' | 'missing' | 'optional' | 'problem';
+import { sectionState, type CardState, type SectionState, type SectionWord } from './record-state';
 
 export type EditorCard = {
   id: string;
@@ -17,11 +16,28 @@ export type EditorCard = {
   content: ReactNode;
 };
 
+/** The record page shows one word per section row; the stacked cards keep their marks. */
+export type RecordSections = {
+  /** Sections whose saved values are not on the website yet. */
+  changed: ReadonlySet<string>;
+  /** Publish was pressed, so blank required sections read as Needs attention in full colour. */
+  publishPressed: boolean;
+  /** A new entry that was never saved; its sections stay quiet until Publish is pressed. */
+  blank: boolean;
+  /** Receives the release artist's name, which the release fields resolve, for the title line. */
+  onArtist?(name: string): void;
+};
+
 const stateText: Record<CardState, string> = {
   done: 'Done',
   missing: 'Required, missing',
   optional: 'Optional',
   problem: 'Needs attention',
+};
+
+const wordText: Record<SectionWord, string> = {
+  changed: 'Changed',
+  attention: 'Needs attention',
 };
 
 const isEmpty = (value: unknown) =>
@@ -78,19 +94,36 @@ function StateMark({ state }: { state: CardState }) {
  * An editor as an ordered stack of task cards. Each card is a native `<details>` in one exclusive group,
  * so at most one is open, Enter and Space toggle it, and the shared focus-first-invalid step can open it.
  * Every card body stays mounted; cards hold no draft values, only the messages fields report about them.
+ * With `record`, the cards render as the record page's section rows.
  */
 export default function EditorCards({
   name,
   cards,
   data,
   validation,
+  record,
 }: {
   /** Groups the cards so opening one closes the other. */
   name: string;
   cards: readonly EditorCard[];
   data: Record<string, unknown>;
   validation: Pick<ContentValidation, 'byPath'>;
+  record?: RecordSections | undefined;
 }) {
+  if (record)
+    return (
+      <div className="rec-sections col-span-full" data-editor-cards={name}>
+        {cards.map((card) => (
+          <Card
+            key={card.id}
+            name={name}
+            card={card}
+            stored={cardState(card.paths, data, validation)}
+            record={record}
+          />
+        ))}
+      </div>
+    );
   return (
     <div className="col-span-full grid min-w-0 gap-2.5" data-editor-cards={name}>
       {cards.map((card) => (
@@ -100,8 +133,82 @@ export default function EditorCards({
   );
 }
 
+function closeOnEscape(event: KeyboardEvent<HTMLDetailsElement>) {
+  if (event.key !== 'Escape' || !event.currentTarget.open) return;
+  event.preventDefault();
+  event.currentTarget.open = false;
+  event.currentTarget.querySelector('summary')?.focus();
+}
+
+// Opening a section brings its row to the top of the view, so its fields start on screen. A field focused inside it
+// (Publish opens the first invalid section) has already been scrolled into view and stays there.
+function scrollOpened(event: SyntheticEvent<HTMLDetailsElement>) {
+  const section = event.currentTarget;
+  const focused = document.activeElement;
+  if (!section.open || (focused && section.contains(focused) && focused.tagName !== 'SUMMARY')) return;
+  const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  requestAnimationFrame(() => section.scrollIntoView({ block: 'start', behavior }));
+}
+
+/** One record section row: name, summary, one state word, and the fields below it when open. */
+export function RecordSection({
+  name,
+  id,
+  title,
+  summary,
+  state,
+  stored,
+  children,
+}: {
+  name: string;
+  id: string;
+  title: string;
+  summary: string;
+  state?: SectionState | null;
+  stored?: CardState;
+  children: ReactNode;
+}) {
+  return (
+    <details
+      name={name}
+      data-editor-card={id}
+      data-state={stored}
+      className="rec-section"
+      onKeyDown={closeOnEscape}
+      onToggle={scrollOpened}
+    >
+      <summary className="rec-row [&::-webkit-details-marker]:hidden">
+        <span className="rec-row-name">{title}</span>
+        {state && <span className="sr-only">, {wordText[state.word]}, </span>}
+        <span className="rec-row-summary">{summary}</span>
+        <span
+          className="rec-row-state"
+          aria-hidden="true"
+          data-state={state?.word}
+          data-quiet={state?.quiet || undefined}
+        >
+          {state?.word === 'attention' && !state.quiet && <TriangleAlert />}
+          {state && wordText[state.word]}
+        </span>
+        <ChevronDown aria-hidden="true" className="rec-row-chevron" />
+      </summary>
+      <div className="rec-body grid min-w-0 gap-6 @2xl:grid-cols-2">{children}</div>
+    </details>
+  );
+}
+
 /** One card. Typed text a field cannot store yet turns the card into a problem with that field's message. */
-function Card({ name, card, stored }: { name: string; card: EditorCard; stored: CardState }) {
+function Card({
+  name,
+  card,
+  stored,
+  record,
+}: {
+  name: string;
+  card: EditorCard;
+  stored: CardState;
+  record?: RecordSections;
+}) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const report = useCallback(
     (key: string, message: string) =>
@@ -117,6 +224,20 @@ function Card({ name, card, stored }: { name: string; card: EditorCard; stored: 
   const draftMessage = Object.values(drafts)[0];
   const state: CardState = draftMessage ? 'problem' : stored;
   const summary = draftMessage ?? card.summary;
+  const content = <DraftProblemContext.Provider value={report}>{card.content}</DraftProblemContext.Provider>;
+  if (record)
+    return (
+      <RecordSection
+        name={name}
+        id={card.id}
+        title={card.title}
+        summary={summary}
+        stored={state}
+        state={sectionState(state, record.changed.has(card.id), record.publishPressed, record.blank)}
+      >
+        {content}
+      </RecordSection>
+    );
   return (
     <details
       name={name}
@@ -126,12 +247,7 @@ function Card({ name, card, stored }: { name: string; card: EditorCard; stored: 
         'group min-w-0 rounded-lg border border-border bg-card open:border-primary',
         state === 'problem' && 'open:border-destructive',
       )}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape' || !event.currentTarget.open) return;
-        event.preventDefault();
-        event.currentTarget.open = false;
-        event.currentTarget.querySelector('summary')?.focus();
-      }}
+      onKeyDown={closeOnEscape}
     >
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 rounded-lg px-3.5 py-2.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
         <StateMark state={state} />
@@ -151,9 +267,7 @@ function Card({ name, card, stored }: { name: string; card: EditorCard; stored: 
           className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none"
         />
       </summary>
-      <div className="grid min-w-0 gap-6 border-t border-border px-3.5 pt-4 pb-5 @2xl:grid-cols-2">
-        <DraftProblemContext.Provider value={report}>{card.content}</DraftProblemContext.Provider>
-      </div>
+      <div className="grid min-w-0 gap-6 border-t border-border px-3.5 pt-4 pb-5 @2xl:grid-cols-2">{content}</div>
     </details>
   );
 }

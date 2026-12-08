@@ -55,6 +55,16 @@
   --border: oklch(0.3 0.005 260);
   --input: oklch(0.5 0.005 260);
   --ring: oklch(0.76 0.12 255);
+  /* Staff is dark only (owner decision, 7 December 2026). The sidebar layer sits darker than the content surface. */
+  --sidebar: oklch(0.135 0.005 260);
+  --sidebar-accent: oklch(0.23 0.006 260);
+  --sidebar-border: var(--border);
+  --popover: oklch(0.19 0.005 260);
+  --warn: oklch(0.84 0.13 85);
+  --warn-bg: color-mix(in oklch, var(--warn) 10%, transparent);
+  --warn-line: color-mix(in oklch, var(--warn) 40%, transparent);
+  --ok: oklch(0.8 0.12 155);
+  --link: var(--ring);
 }
 
 @layer base {

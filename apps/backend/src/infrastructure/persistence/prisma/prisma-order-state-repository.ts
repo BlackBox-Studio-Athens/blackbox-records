@@ -22,6 +22,51 @@ import { readStoreReportData } from './store-report';
 
 type PrismaOrderStateClient = Pick<PrismaClient, 'checkoutOrder' | 'stock' | '$executeRawUnsafe' | '$queryRawUnsafe'>;
 
+const STAFF_ORDER_LIMIT = 50;
+const STAFF_ORDER_LINE_LIMIT = 100;
+
+export async function readStaffOrderSummaryRows(db: Pick<D1Database, 'prepare' | 'batch'>, today: string) {
+  const [paid, needsReview] = await db.batch<{
+    bucket: 'ready' | 'waiting' | 'unclassified';
+    paidAt: string | null;
+  }>([
+    db
+      .prepare(
+        `SELECT candidate."paidAt",
+          (
+            SELECT CASE
+              WHEN MAX(CASE WHEN line."preorderStartedAt" IS NOT NULL THEN EXISTS (
+                SELECT 1 FROM "Stock" AS stock
+                WHERE stock."variantId" = line."variantId"
+                  AND stock."preorderStartedAt" = line."preorderStartedAt"
+                  AND (stock."preorderShipDate" IS NULL OR stock."preorderShipDate" > ?)
+              ) ELSE 0 END) = 1 THEN 'waiting'
+              WHEN COUNT(*) > ? THEN 'unclassified'
+              ELSE 'ready'
+            END
+            FROM (
+              SELECT "variantId", "preorderStartedAt" FROM "CheckoutOrderLine"
+              WHERE "orderId" = candidate."id" LIMIT ?
+            ) AS line
+          ) AS bucket
+        FROM "CheckoutOrder" AS candidate INDEXED BY "CheckoutOrder_staff_todo_idx"
+        WHERE candidate."status" = 'paid' AND candidate."dispatchShipped" = 0
+        ORDER BY candidate."paidAt", candidate."id" LIMIT ?`,
+      )
+      .bind(today, STAFF_ORDER_LINE_LIMIT, STAFF_ORDER_LINE_LIMIT + 1, STAFF_ORDER_LIMIT + 1),
+    db
+      .prepare('SELECT "id" FROM "CheckoutOrder" WHERE "status" = \'needs_review\' LIMIT ?')
+      .bind(STAFF_ORDER_LIMIT + 1),
+  ]);
+  const candidates = paid!.results;
+  return {
+    candidates: candidates.slice(0, STAFF_ORDER_LIMIT),
+    morePaid: candidates.length > STAFF_ORDER_LIMIT,
+    needsReview: Math.min(needsReview!.results.length, STAFF_ORDER_LIMIT),
+    moreNeedsReview: needsReview!.results.length > STAFF_ORDER_LIMIT,
+  };
+}
+
 function mapCheckoutOrder(record: {
   acceptedDeliveryAmountMinor?: number | null;
   acceptedParcelTier?: string | null;

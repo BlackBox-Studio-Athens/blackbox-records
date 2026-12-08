@@ -24,8 +24,8 @@ import { storeSnapshotMedia } from './snapshot-storage';
 import { validateImage } from './media-upload';
 import { guardItemLifecycle, readPublicationCatalog } from './item-publication-recovery';
 import { storeClearedDistroGroup } from './distro-legacy-group';
-import { publicationSummary, readPublication } from './publication-journal';
-import { reviewPublication } from './publication-review';
+import { publicationSummary, readPublication, runtimePublicationCiRunFilter } from './publication-journal';
+import { InvalidPublication, reviewPublication } from './publication-review';
 import { projectPublicationStoreItems, readPublicationMedia, readRevisionContent } from './publication-projection';
 import { publicInvalidationPath } from './public-publication-cache';
 
@@ -86,10 +86,9 @@ type Dependencies = {
   runtime: EmDashRuntime;
   publicOrigin: string;
 };
-export class InvalidPublication extends Error {}
-
 function successful<T>(result: { success: true; data: T } | { success: false; error: unknown }): T {
-  if (!result.success) throw new InvalidPublication('Saved content is unavailable or has changed.');
+  if (!result.success)
+    throw new InvalidPublication('Saved content is unavailable or has changed.', 'publication_selection_unavailable');
   return result.data;
 }
 
@@ -105,7 +104,10 @@ export async function acceptSelectedPublication(
     .first<{ actor_email: string; request_json: string | null; environment: string }>();
   if (existing) {
     if (existing.environment !== deps.environment || !existing.request_json)
-      throw new InvalidPublication('Publication request conflicts with an existing request.');
+      throw new InvalidPublication(
+        'Publication request conflicts with an existing request.',
+        'publication_request_conflict',
+      );
     const retained = intentSchema.parse(JSON.parse(existing.request_json ?? 'null'));
     if (
       existing.actor_email !== actorEmail ||
@@ -121,23 +123,32 @@ export async function acceptSelectedPublication(
           })),
         )
     )
-      throw new InvalidPublication('Publication request conflicts with an existing request.');
+      throw new InvalidPublication(
+        'Publication request conflicts with an existing request.',
+        'publication_request_conflict',
+      );
     return publicationSummary((await readPublication(deps.db, deps.environment, selected.id))!);
   }
   const reviewedBaseline = 'baseline' in selected ? selected.baseline : undefined;
   if (reviewedBaseline) {
-    if (!deps.bucket) throw new InvalidPublication('Publication review is unavailable.');
+    if (!deps.bucket) throw new InvalidPublication('Publication review is unavailable.', 'publication_unavailable');
     try {
       const { review } = await reviewPublication(
         { records: selected.records, baseline: reviewedBaseline, action: selected.action },
         { ...deps, bucket: deps.bucket },
       );
+      if (review.entries.some((entry) => entry.issues.length))
+        throw new InvalidPublication('Resolve the highlighted issues before publishing.', 'incomplete_drafts');
+      if (review.dependencies.length)
+        throw new InvalidPublication(
+          'Include the required drafts before publishing.',
+          'publication_dependency_required',
+        );
       if (!review.entries.some((entry) => changedPublicationFields(entry).length > 0))
-        throw new Error('No publishable differences remain.');
-      if (review.dependencies.length || review.entries.some((entry) => entry.issues.length))
-        throw new Error('Resolve publication issues and required drafts before publishing.');
+        throw new InvalidPublication('No publishable differences remain.', 'no_publishable_changes');
     } catch (error) {
-      throw new InvalidPublication(error instanceof Error ? error.message : 'Review changed.');
+      if (error instanceof InvalidPublication) throw error;
+      throw new InvalidPublication('Publication review is unavailable. Try again.', 'publication_unavailable');
     }
   }
   const records = [];
@@ -145,9 +156,12 @@ export async function acceptSelectedPublication(
   for (const record of selected.records) {
     const current = successful(await deps.runtime.handleContentGet(record.collection, record.recordId));
     if (current._rev !== record.expectedRevision)
-      throw new InvalidPublication('Load the saved version before publishing.');
+      throw new InvalidPublication(
+        'A selected draft changed. Review its latest saved version.',
+        'selected_draft_changed',
+      );
     const revisionId = current.item.draftRevisionId ?? current.item.liveRevisionId;
-    if (!revisionId) throw new InvalidPublication('Save content before publishing.');
+    if (!revisionId) throw new InvalidPublication('Save the selected entry before publishing.', 'incomplete_drafts');
     const revision = successful(await deps.runtime.handleRevisionGet(revisionId)).item;
     const { _slug, ...content } = await readRevisionContent(deps.runtime, revision);
     let hasPhysicalStoreBinding = false;
@@ -168,7 +182,7 @@ export async function acceptSelectedPublication(
         (validateCmsRevisionContent(record.collection, content).length ||
           getPublicationProductConditionIssues(record.collection, content, hasPhysicalStoreBinding).length))
     )
-      throw new InvalidPublication('Complete the highlighted fields before publishing.');
+      throw new InvalidPublication('Complete the highlighted fields before publishing.', 'incomplete_drafts');
     records.push({
       ...record,
       revisionId,
@@ -193,7 +207,7 @@ export async function acceptSelectedPublication(
       (id, environment, actor_email, requested_revision, requested_at, request_json, stage, ci_run_id)
       SELECT ?, ?, ?, ?, ?, ?, 'queued', 'runtime'
       WHERE NOT EXISTS (SELECT 1 FROM _blackbox_publications p
-        WHERE p.environment = ? AND p.status = 'pending' AND p.request_json IS NOT NULL
+        WHERE p.environment = ? AND p.status = 'pending' AND ${runtimePublicationCiRunFilter} AND p.request_json IS NOT NULL
         AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_type(p.request_json, '$.records') = 'array'
           THEN json_extract(p.request_json, '$.records') ELSE json_array(json(p.request_json)) END) r
           JOIN json_each(?) selected ON json_extract(selected.value, '$.collection') = json_extract(r.value, '$.collection')
@@ -212,7 +226,10 @@ export async function acceptSelectedPublication(
     )
     .run();
   if (!inserted.meta.changes && !(await readPublication(deps.db, deps.environment, selected.id)))
-    throw new InvalidPublication('These changes are already updating the website. Check status.');
+    throw new InvalidPublication(
+      'These changes are already updating the website. Check status.',
+      'entry_already_updating',
+    );
   // Re-read the winning row, including when simultaneous callers used the same id.
   return acceptSelectedPublication(selected, actorEmail, deps);
 }
@@ -238,14 +255,14 @@ async function baseline(deps: Dependencies) {
   };
 }
 
-export async function processRuntimePublication(deps: Dependencies) {
-  const job = await deps.db
+export async function readNextRuntimePublication(db: D1Database, environment: PublicationEnvironment) {
+  return db
     .prepare(
       `SELECT id, requested_revision AS revisionId, request_json AS requestJson, rowid AS generation, attempts, snapshot_sha256 AS snapshotSha256, code_sha AS codeSha
-    FROM _blackbox_publications WHERE environment = ? AND status = 'pending' AND (ci_run_id IS NULL OR ci_run_id = 'runtime')
+    FROM _blackbox_publications WHERE environment = ? AND status = 'pending' AND ${runtimePublicationCiRunFilter}
     ORDER BY rowid LIMIT 1`,
     )
-    .bind(deps.environment)
+    .bind(environment)
     .first<{
       id: string;
       revisionId: string;
@@ -255,6 +272,15 @@ export async function processRuntimePublication(deps: Dependencies) {
       snapshotSha256: string | null;
       codeSha: string | null;
     }>();
+}
+
+type PublicationDrainAttempt = {
+  job: NonNullable<Awaited<ReturnType<typeof readNextRuntimePublication>>>;
+  heavy: boolean;
+};
+
+export async function processRuntimePublication(deps: Dependencies, attempt?: PublicationDrainAttempt) {
+  const job = attempt?.job ?? (await readNextRuntimePublication(deps.db, deps.environment));
   if (!job) return false;
   const updateStage = (stage: string) =>
     deps.db
@@ -278,6 +304,8 @@ export async function processRuntimePublication(deps: Dependencies) {
       const selections = [...(retained?.records ?? [])].sort(
         (a, b) => Number(b.collection === 'artists') - Number(a.collection === 'artists'),
       );
+      if (attempt && (withdrawing || selections.length > 1)) attempt.heavy = true;
+      let newMedia = 0;
       // Check the whole batch before any native transition. Public activation remains atomic.
       const preparedRevisions = new Map<string, string>();
       const preparedSlugs = new Map<string, string>();
@@ -415,6 +443,8 @@ export async function processRuntimePublication(deps: Dependencies) {
         const addedMedia: ContentSnapshot['media'] = [];
         for (const id of contentMediaIds(data)) {
           if (candidate.media.some((item) => item.id === id)) continue;
+          newMedia++;
+          if (attempt && newMedia > 2) attempt.heavy = true;
           const media = await readPublicationMedia(deps.runtime, id);
           const object = await deps.bucket.get(media.storageKey);
           if (!object || object.size > 20 * 1024 * 1024 || object.size !== media.size) {
@@ -454,6 +484,7 @@ export async function processRuntimePublication(deps: Dependencies) {
       });
       pointer = { id: job.id, generation: job.generation, snapshotSha256: sha256 };
       await updateStage('verifying');
+      const validationStartedAt = Date.now();
       const validation = await deps.renderer.fetch(
         new Request(new URL('/__publication/validate', deps.publicOrigin), {
           method: 'POST',
@@ -466,9 +497,11 @@ export async function processRuntimePublication(deps: Dependencies) {
         await validation.body?.cancel();
         throw new Error('Renderer unavailable.');
       }
+      const validationBody: unknown = await validation.json();
+      if (attempt && Date.now() - validationStartedAt >= 2000) attempt.heavy = true;
       const proof = z
         .object({ sha: z.string().regex(/^[a-f0-9]{40}$/), snapshotSha256: z.literal(sha256) })
-        .parse(await validation.json());
+        .parse(validationBody);
       codeSha = proof.sha;
       await deps.db
         .prepare(

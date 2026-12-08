@@ -12,15 +12,19 @@ beforeEach(() => {
   }
 });
 test('restores an old selection once and preserves same-tab edits across reloads', () => {
-  const item = { collection: 'artists', recordId: 'artist', expectedRevision: 'v1', title: 'Band' };
-  localStorage.setItem('blackbox-content-publication-selection:', JSON.stringify([item]));
+  const item = { collection: 'artists', recordId: 'artist', title: 'Band' };
+  // An older selection also stored a revision; the review supplies it now, so it is dropped.
+  localStorage.setItem(
+    'blackbox-content-publication-selection:',
+    JSON.stringify([{ ...item, expectedRevision: 'v1' }]),
+  );
   expect(readSelection('')).toEqual([item]);
   expect(localStorage.getItem('blackbox-content-publication-selection:')).toBeNull();
-  saveSelection('', [{ ...item, expectedRevision: 'v2' }]);
-  expect(readSelection('')[0]?.expectedRevision).toBe('v2');
+  saveSelection('', [{ ...item, title: 'Band, renamed' }]);
+  expect(readSelection('')[0]?.title).toBe('Band, renamed');
 });
 test('rejects malformed or oversized selections before they can become publication input', () => {
-  const item = { collection: 'artists', recordId: 'artist', expectedRevision: 'v1', title: 'Band' };
+  const item = { collection: 'artists', recordId: 'artist', title: 'Band' };
   expect(() => saveSelection('', Array(21).fill(item))).toThrow();
   localStorage.setItem('blackbox-content-publication-selection:', '[{"collection":"unknown"}]');
   expect(() => readSelection('')).toThrow();
@@ -29,7 +33,7 @@ test('rejects malformed or oversized selections before they can become publicati
 test('normalizes legacy pending requests once without changing identity or grouped selection', () => {
   const record = { collection: 'artists', recordId: 'artist', expectedRevision: 'v1' };
   const id = '00000000-0000-4000-8000-000000000001';
-  saveSelection('', [{ ...record, title: 'Band' }]);
+  saveSelection('', [{ collection: 'artists', recordId: 'artist', title: 'Band' }]);
   for (const request of [
     { id, ...record },
     { id, records: [record], baseline: 'a'.repeat(64) },
@@ -41,7 +45,7 @@ test('normalizes legacy pending requests once without changing identity or group
       ...('baseline' in request ? { baseline: request.baseline } : {}),
     });
     expect(localStorage.getItem(pendingPublicationKey(''))).toBe(JSON.stringify(request));
-    expect(readSelection('')).toEqual([{ ...record, title: 'Band' }]);
+    expect(readSelection('')).toEqual([{ collection: 'artists', recordId: 'artist', title: 'Band' }]);
   }
   localStorage.setItem(
     pendingPublicationKey(''),

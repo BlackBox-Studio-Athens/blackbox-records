@@ -7,6 +7,23 @@ import {
 export class D1OrderDispatchRepository implements OrderDispatchRepository {
   public constructor(private readonly db: D1Database) {}
 
+  public async listRecentlyShipped(limit: number) {
+    const { results } = await this.db
+      .prepare(
+        `SELECT dispatch."shippedAt", dispatch."updatedBy", EXISTS (
+          SELECT 1 FROM "PaidOrderDelivery" AS delivery
+          WHERE delivery."orderId" = dispatch."orderId" AND delivery."kind" = 'shopper_shipping'
+            AND delivery."status" = 'delivered'
+        ) AS "emailDelivered"
+        FROM "OrderDispatch" AS dispatch INDEXED BY "OrderDispatch_staff_recent_shipped_idx"
+        WHERE dispatch."shippedAt" IS NOT NULL
+        ORDER BY dispatch."shippedAt" DESC, dispatch."updatedBy", dispatch."orderId" LIMIT ?`,
+      )
+      .bind(limit)
+      .all<{ shippedAt: string; updatedBy: string; emailDelivered: 0 | 1 }>();
+    return results;
+  }
+
   public async listByOrderIds(orderIds: string[]): Promise<OrderDispatch[]> {
     if (!orderIds.length) return [];
     const { results } = await this.db
@@ -46,7 +63,8 @@ export class D1OrderDispatchRepository implements OrderDispatchRepository {
         "lockerUsedId" = CASE WHEN excluded."shippedAt" IS NOT NULL THEN excluded."lockerUsedId" ELSE "OrderDispatch"."lockerUsedId" END,
         "lockerUsedName" = CASE WHEN excluded."shippedAt" IS NOT NULL THEN excluded."lockerUsedName" ELSE "OrderDispatch"."lockerUsedName" END,
         "parcelNumbers" = CASE WHEN excluded."shippedAt" IS NOT NULL THEN excluded."parcelNumbers" ELSE "OrderDispatch"."parcelNumbers" END
-      WHERE ("OrderDispatch"."shippedAt" IS NOT NULL) = ?`,
+      WHERE ("OrderDispatch"."shippedAt" IS NOT NULL) = ?
+      RETURNING "orderId"`,
       )
       .bind(
         input.orderId,
@@ -76,6 +94,6 @@ export class D1OrderDispatchRepository implements OrderDispatchRepository {
       );
     }
     const [result] = await this.db.batch(statements);
-    return result!.meta.changes === 1 ? 'updated' : 'conflict';
+    return result!.results.length === 1 ? 'updated' : 'conflict';
   }
 }

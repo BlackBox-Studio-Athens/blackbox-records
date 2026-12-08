@@ -3,28 +3,90 @@ import { ContentRepository } from 'emdash';
 import type { EmDashRuntime } from 'emdash/middleware';
 import { normalizeEditorialBody, type ContentSnapshot } from '@blackbox/content-model';
 
+type RevisionContent = { collection: string; entryId: string; data: Record<string, unknown> };
+const releaseArtistReference = z.object({ artist: z.array(z.string().min(1)).max(1).optional() }).strict();
+function artistReference(revision: RevisionContent) {
+  return releaseArtistReference.parse(revision.data._references).artist;
+}
+
 /** Resolve the selected revision's native relation snapshot, never a newer draft's selection. */
 export async function readRevisionContent(
   runtime: EmDashRuntime,
-  revision: { collection: string; entryId: string; data: Record<string, unknown> },
+  revision: RevisionContent,
+  batchArtist?: (group: string | undefined) => string | undefined,
 ) {
   if (Object.hasOwn(revision.data, 'body'))
     revision = { ...revision, data: { ...revision.data, body: normalizeEditorialBody(revision.data.body) } };
   if (!['releases', 'news'].includes(revision.collection) || !Object.hasOwn(revision.data, '_references'))
     return revision.data;
   const { _references, _referencesBaseline, ...data } = revision.data;
-  const references = z
-    .object({ artist: z.array(z.string().min(1)).max(1).optional() })
-    .strict()
-    .parse(_references);
-  if (!references.artist) return data;
+  const reference = artistReference(revision);
+  if (!reference) return data;
+  if (batchArtist) {
+    const artist = batchArtist(reference[0]);
+    if (reference.length && !artist) throw new Error('The selected Artist is unavailable.');
+    return { ...data, artist: artist ?? '' };
+  }
   const repository = new ContentRepository(runtime.db);
   const entry = await repository.findById(revision.collection, revision.entryId);
   if (!entry) throw new Error('The selected content is unavailable.');
-  const artists = references.artist[0] ? await repository.findTranslations('artists', references.artist[0]) : [];
+  const artists = reference[0] ? await repository.findTranslations('artists', reference[0]) : [];
   const artist = artists.find((item) => item.locale === entry.locale);
-  if (references.artist.length && !artist) throw new Error('The selected Artist is unavailable.');
+  if (reference.length && !artist) throw new Error('The selected Artist is unavailable.');
   return { ...data, artist: artist?.id ?? '' };
+}
+
+export async function readStaffReviewRevisions(
+  runtime: EmDashRuntime,
+  db: D1Database,
+  targets: ReadonlyMap<string, { collection: string; entryId: string; locale: string | null }>,
+) {
+  const ids = [...targets.keys()];
+  if (!ids.length) return new Map<string, RevisionContent>();
+  const source =
+    ids.length === 1
+      ? 'FROM revisions r WHERE r.id = ?'
+      : 'FROM json_each(?) keys CROSS JOIN revisions r ON r.id = keys.value';
+  const { results } = await db
+    .prepare(`SELECT r.id, r.collection, r.entry_id AS entryId, r.data ${source}`)
+    .bind(ids.length === 1 ? ids[0] : JSON.stringify(ids))
+    .all<{ id: string; collection: string; entryId: string; data: string }>();
+  const dataSchema = z.record(z.string(), z.unknown());
+  const translations = new Set<string>();
+  const translationKey = (group: string, locale: string | null) => JSON.stringify([group, locale]);
+  const revisions = results.map((row) => {
+    const target = targets.get(row.id);
+    if (!target || target.entryId !== row.entryId || target.collection !== row.collection)
+      throw new Error('Saved changes could not be loaded.');
+    const revision = { ...row, data: dataSchema.parse(JSON.parse(row.data)) };
+    if ((row.collection === 'releases' || row.collection === 'news') && Object.hasOwn(revision.data, '_references')) {
+      const group = artistReference(revision)?.[0];
+      if (group) translations.add(translationKey(group, target.locale));
+    }
+    return { revision, locale: target.locale };
+  });
+  const artists = new Map<string, string>();
+  if (translations.size) {
+    const { results } = await db
+      .prepare(
+        `SELECT keys.value AS key, (
+        SELECT id FROM ec_artists WHERE deleted_at IS NULL AND translation_group = json_extract(keys.value, '$[0]')
+        AND locale IS json_extract(keys.value, '$[1]') LIMIT 1
+      ) AS id FROM json_each(?) keys`,
+      )
+      .bind(JSON.stringify([...translations]))
+      .all<{ key: string; id: string | null }>();
+    for (const { key, id } of results) if (id) artists.set(key, id);
+  }
+  const projected = await Promise.all(
+    revisions.map(async ({ revision, locale }) => {
+      const data = await readRevisionContent(runtime, revision, (group) =>
+        group === undefined ? undefined : artists.get(translationKey(group, locale)),
+      );
+      return [revision.id, { ...revision, data }] as const;
+    }),
+  );
+  return new Map(projected);
 }
 
 export function projectArtistReference<T extends { data: Record<string, unknown>; references?: unknown }>(item: T): T {

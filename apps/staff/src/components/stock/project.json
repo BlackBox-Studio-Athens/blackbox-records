@@ -16,7 +16,6 @@
     "boundaries": {
       "status": "closed",
       "exports": [
-        "./CatalogSelling.tsx",
         "./FormatFilter.tsx",
         "./ItemPriceEditor.tsx",
         "./ItemPublication.tsx",

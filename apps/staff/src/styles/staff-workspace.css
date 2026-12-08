@@ -44,17 +44,6 @@
   outline: 2px solid currentColor;
   outline-offset: 3px;
 }
-.staff-shell-header {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 8px;
-  min-height: 56px;
-  height: 56px;
-  background: oklch(18% 0.006 260);
-  padding: 0 12px;
-  border-bottom: 1px solid var(--border);
-}
 .staff-shell-main > main {
   /* Contains visually hidden text; anchored to body, it would extend the page and scroll it too. */
   position: relative;
@@ -341,135 +330,8 @@ body[data-workspace='content'] {
     scroll-behavior: auto !important;
   }
 }
-/* Staff navigation: graphic header with contextual, optional navigation. */
-.staff-shell-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-.staff-brand {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  min-height: 44px;
-}
-.staff-brand img {
-  width: 176px;
-  height: auto;
-}
-.staff-top-navigation,
-.staff-header-utilities,
-.staff-context-navigation {
-  display: none;
-}
-.staff-current-area {
-  display: block;
-  overflow: hidden;
-  font-size: 0.875rem;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* Below 1440 px the header names the current area beside the logo; the top navigation is in Menu. */
-.staff-header-context {
-  flex: 1;
-  min-width: 0;
-}
-.staff-menu-trigger {
-  flex-shrink: 0;
-  padding-inline: 8px;
-}
-.staff-shell-header > .staff-review-link {
-  flex-shrink: 0;
-  min-height: 44px;
-  min-width: 44px;
-}
-@media (max-width: 1439px) {
-  .staff-shell-header > .staff-review-link span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-}
-@media (max-width: 639px) {
-  .staff-shell-header {
-    gap: 6px;
-  }
-  .staff-brand img {
-    width: clamp(104px, 32vw, 176px);
-  }
-  .staff-shell-header > .staff-review-link {
-    width: 44px;
-    padding-inline: 0;
-  }
-}
-/* At 320 px the area name needs a few pixels from the header padding, logo and Menu spacing. */
-@media (max-width: 359px) {
-  .staff-shell-header {
-    padding-inline: 8px;
-  }
-  .staff-brand img {
-    width: 96px;
-  }
-  .staff-menu-trigger {
-    padding-inline: 4px;
-  }
-}
-/* At 195 px (a 390 px phone at 200% zoom) the area name has no room; Menu keeps its name for assistive tech. */
-@media (max-width: 259px) {
-  .staff-brand img {
-    width: 72px;
-  }
-  .staff-header-context {
-    display: none;
-  }
-  .staff-menu-trigger {
-    width: 44px;
-    padding-inline: 0;
-  }
-  .staff-menu-trigger span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-}
-.staff-area-link {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  min-height: 48px;
-  font-size: 1rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.staff-area-link:hover,
-.staff-context-links a:hover {
-  background: oklch(25% 0.008 260);
-}
-.staff-area-link[aria-current],
-.staff-context-links a[aria-current] {
-  background: oklch(30% 0.014 260);
-  font-weight: 600;
-}
-.staff-area-icon {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 3px;
-  background: var(--area-color);
-  color: oklch(20% 0.006 260);
-  flex-shrink: 0;
-}
-.staff-area-icon svg {
-  width: 22px;
-  height: 22px;
-}
+/* Staff shell (slice 1, C): one grouped sidebar that collapses to an icon rail, and a slim top bar with breadcrumb,
+   search and New. Values follow the approved S1 r4 preview; sidebar rows keep 44 px targets. */
 [data-area='overview'] {
   --area-color: oklch(76% 0.01 260);
 }
@@ -491,144 +353,389 @@ body[data-workspace='content'] {
 [data-area='stats'] {
   --area-color: oklch(76% 0.09 95);
 }
-.staff-view-website {
+[data-area='warn'] {
+  --area-color: var(--warn);
+}
+[data-area='link'] {
+  --area-color: var(--link);
+}
+.staff-frame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.staff-shell .staff-sidebar[data-slot='sidebar-container'] {
+  position: absolute;
+  height: 100%;
+}
+.staff-sidebar [data-slot='sidebar-inner'],
+.staff-navigation-drawer > div {
+  gap: 4px;
+  padding: 12px;
+  overflow: hidden;
+}
+[data-collapsible='icon'] > .staff-sidebar [data-slot='sidebar-inner'] {
+  padding-inline: 8px;
+}
+.staff-side-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 12px 6px;
+}
+[data-collapsible='icon'] > .staff-sidebar .staff-side-head {
+  flex-direction: column;
+  padding: 2px 0 8px;
+}
+.staff-sidebar .staff-brand {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
   min-height: 44px;
-  padding: 8px 12px;
-  white-space: nowrap;
-  font-size: 0.875rem;
 }
-.staff-view-website svg {
-  width: 16px;
-  height: 16px;
+.staff-sidebar .staff-brand img {
+  width: 148px;
+  height: auto;
 }
-.staff-navigation-drawer {
-  width: min(360px, 100%);
+[data-collapsible='icon'] > .staff-sidebar .staff-brand img {
+  width: 28px;
+}
+.staff-collapse {
+  color: var(--muted-foreground);
+}
+/* The sidebar fits the window: the areas scroll so Review changes, History and View website stay visible. */
+.staff-side-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0;
+  /* The padding keeps focus rings inside the scroll box; the margin cancels it. */
+  margin: -6px;
+  padding: 6px;
   overflow-y: auto;
-  padding: 8px 16px 24px;
-  gap: 20px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
-.staff-navigation-drawer > button {
-  min-width: 44px;
-  min-height: 44px;
-  top: 8px;
-  right: 8px;
+[data-collapsible='icon'] > .staff-sidebar .staff-side-nav {
+  overflow-y: auto;
+  scrollbar-width: none;
 }
-.staff-navigation-drawer h2 {
-  font-size: 1.25rem;
-  font-weight: 600;
-  margin-bottom: 12px;
-}
-.staff-navigation-drawer [data-slot='sheet-header'] {
-  padding: 12px 0;
-}
-.staff-context-links {
+.staff-side-nav > nav {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+[data-collapsible='icon'] > .staff-sidebar .staff-side-nav > nav {
   gap: 4px;
 }
-.staff-context-links a {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 10px 12px;
-  font-size: 1rem;
+.staff-side-group {
+  gap: 0;
+  padding: 0;
 }
-.staff-drawer-utilities {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  border-top: 1px solid var(--border);
-  padding-top: 16px;
+/* The rail divides the groups it shows without labels; a pseudo-element keeps the rule out of every page's HTML. */
+[data-collapsible='icon'] > .staff-sidebar .staff-side-group + .staff-side-group::before {
+  content: '';
+  height: 1px;
+  margin: 0 8px 6px;
+  background: var(--border);
+}
+.staff-side-label {
+  height: auto;
+  margin: 0;
+  padding: 0 10px 2px;
+  border-radius: calc(var(--radius) + 2px);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+[data-collapsible='icon'] > .staff-sidebar .staff-side-label {
+  display: none;
+}
+button.staff-side-label {
+  justify-content: space-between;
+  min-height: 44px;
+  padding-block: 0;
+}
+button.staff-side-label:hover {
+  background: var(--sidebar-accent);
+}
+.staff-fold-icon {
+  transition: rotate 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.staff-side-label[aria-expanded='false'] .staff-fold-icon {
+  rotate: -90deg;
+}
+.staff-side-menu {
+  gap: 0;
+}
+.staff-side-link {
+  position: relative;
+  height: 44px;
+  gap: 10px;
+  padding: 0 10px;
+  border-radius: calc(var(--radius) + 2px);
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 500;
+}
+.staff-side-link > svg {
+  width: 18px;
+  height: 18px;
+}
+.staff-side-link:hover,
+.staff-side-link[data-active='true'] {
+  background: var(--sidebar-accent);
+}
+.staff-side-link[data-active='true'] {
+  font-weight: 600;
+}
+[data-collapsible='icon'] > .staff-sidebar .staff-side-link {
+  justify-content: center;
+}
+/* The rail keeps each row's name for assistive technology and shows it on hover through `title`. */
+[data-collapsible='icon'] > .staff-sidebar .staff-side-link > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.staff-area-glyph {
+  color: var(--area-color);
+}
+.staff-side-muted {
+  color: var(--muted-foreground);
+}
+span.staff-side-muted:hover {
+  background: transparent;
+}
+.staff-side-foot {
   margin-top: auto;
+  gap: 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--sidebar-border);
 }
-.staff-drawer-utilities button,
-.staff-add-menu [role='menuitem'] {
-  min-height: 44px;
+.staff-review-link {
+  border: 1px solid var(--border);
+  font-weight: 600;
 }
-.staff-add-menu {
-  min-width: 180px;
+.staff-chip {
+  top: 12px;
+  right: 10px;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--secondary);
+  font-size: 12px;
+  font-weight: 500;
 }
-.staff-add-menu [role='menuitem'] {
-  font-size: 1rem;
+.staff-chip-primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
-.staff-navigation-drawer :is(a, button):focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+[data-collapsible='icon'] > .staff-sidebar [data-slot='sidebar-menu-item']:has(.staff-chip) > a::after {
+  content: '';
+  position: absolute;
+  top: 9px;
+  right: 12px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--primary);
 }
-@media (min-width: 1440px) {
-  .staff-shell-header {
-    height: 72px;
-    min-height: 72px;
-    padding: 0 24px;
-    gap: 16px;
+.staff-spin {
+  animation: staff-spin 1s linear infinite;
+}
+@keyframes staff-spin {
+  to {
+    rotate: 360deg;
   }
-  .staff-brand {
-    margin-right: 8px;
-  }
-  .staff-brand img {
-    width: 216px;
-  }
-  .staff-top-navigation {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .staff-header-utilities {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-left: auto;
-  }
-  .staff-current-area,
-  .staff-menu-trigger {
+}
+.staff-navigation-drawer {
+  width: min(288px, 85vw);
+}
+
+/* Top bar */
+.staff-topbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--border);
+}
+.staff-menu-trigger {
+  display: none;
+}
+.staff-crumb {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.staff-crumb [data-slot='breadcrumb-list'] {
+  flex-wrap: nowrap;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  font-weight: 600;
+}
+.staff-crumb [data-slot='breadcrumb-page'] {
+  overflow: hidden;
+  color: var(--foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.staff-crumb [data-slot='breadcrumb-item'] {
+  min-width: 0;
+}
+/* Phones show the entry title on the page, so the breadcrumb stops at its list. */
+@media (max-width: 767px) {
+  .staff-crumb [data-crumb-entry] {
     display: none;
   }
-  .staff-header-context {
-    flex: 0 0 auto;
-  }
-  .staff-context-navigation {
-    display: flex;
-    flex-direction: column;
-    gap: 24px;
-    width: 256px;
-    flex-shrink: 0;
-    padding: 28px 16px 16px;
-    border-right: 1px solid var(--border);
-    background: oklch(18% 0.006 260);
-    overflow-y: auto;
-  }
-  .staff-context-navigation h2 {
-    font-size: 1.5rem;
-    font-weight: 600;
-    padding-inline: 12px;
-  }
-  .staff-context-navigation > button {
-    margin-top: auto;
-    justify-content: flex-start;
-  }
-  .staff-context-navigation[data-collapsed='true'] {
-    width: 112px;
-    padding-inline: 8px;
-  }
-  .staff-context-navigation[data-collapsed='true'] > button {
-    padding: 10px;
-    flex-direction: column;
-    white-space: normal;
-  }
 }
+.staff-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(360px, 40vw);
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  background: var(--card);
+  color: var(--muted-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.staff-search:hover {
+  border-color: var(--input);
+}
+.staff-search > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.staff-search-text {
+  flex: 1;
+}
+.staff-search-key,
+.staff-palette [data-slot='kbd'] {
+  height: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.staff-new {
+  font-weight: 600;
+}
+.staff-add-menu {
+  min-width: 208px;
+}
+.staff-menu-label {
+  padding: 6px 8px 2px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.staff-add-menu [role='menuitem'] {
+  min-height: 40px;
+  gap: 10px;
+  font-size: 14px;
+}
+.staff-shell-main > main {
+  transition: padding 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Search palette (shadcn CommandDialog) */
+.staff-palette[data-slot='dialog-content'] {
+  top: 12vh;
+  width: min(640px, calc(100vw - 32px));
+  max-width: none;
+  translate: -50% 0;
+  gap: 0;
+  border-radius: 12px;
+  background: var(--popover);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.35);
+  font-size: 14px;
+}
+.staff-palette-input {
+  height: 52px;
+  padding-inline: 16px;
+}
+.staff-palette-input input {
+  font-size: 15px;
+}
+/* The field's bottom rule carries focus; Staff's global ring would box a borderless input. */
+.staff-palette-input input:focus-visible {
+  outline: none;
+}
+.staff-palette-input:focus-within {
+  border-bottom-color: var(--ring);
+}
+.staff-palette-list {
+  max-height: min(560px, 66vh);
+  padding: 6px;
+}
+.staff-palette [cmdk-group-heading] {
+  padding: 8px 10px 4px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.staff-palette [data-slot='command-item'] {
+  min-height: 40px;
+  gap: 10px;
+  padding: 0 10px;
+}
+.staff-palette-foot {
+  display: flex;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.staff-palette-foot [data-slot='kbd'] {
+  margin-right: 4px;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .staff-spin {
+    animation: none;
+  }
   .staff-navigation-drawer,
-  .staff-add-menu {
+  .staff-add-menu,
+  .staff-shell-main > main {
     animation: none !important;
     transition: none !important;
   }
 }
-
+@media (max-width: 767px) {
+  .staff-topbar {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+  .staff-menu-trigger {
+    display: inline-flex;
+  }
+  .staff-search {
+    justify-content: center;
+    width: 44px;
+    padding: 0;
+  }
+  .staff-search-text,
+  .staff-search-key {
+    display: none;
+  }
+}
 /* Inventory uses the available width; selection only reserves space when needed. */
 .inventory-heading {
   display: flex;
@@ -952,75 +1059,15 @@ body[data-workspace='content'] {
   }
 }
 
-.staff-review-link,
-.staff-history-link,
-.staff-overview-review {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  white-space: nowrap;
-}
-.staff-review-link {
-  font-size: 1rem;
-  flex-shrink: 0;
-}
-.staff-history-link {
-  flex-shrink: 0;
-}
-.staff-overview-review {
-  margin-top: 12px;
-}
 .website-changes {
   overflow-y: auto;
   height: 100%;
   max-width: none;
 }
 /* Sticky bottom:0 stops at the scroll container's padding edge; without this, rows scroll through a gap below the bar. */
-:is(.website-changes, .publication-editor):has(.publication-action-bar) {
+.publication-editor:has(.publication-action-bar) {
   padding-bottom: 0;
 }
-.website-change-list article {
-  display: flex;
-  align-items: start;
-  gap: 16px;
-  padding-block: 16px;
-  border-bottom: 1px solid var(--border);
-}
-.website-change-list p {
-  color: var(--muted-foreground);
-}
-.website-change-list a + button {
-  margin-left: 12px;
-}
-.website-changes a {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.website-changes-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 16px;
-}
-.website-changes-toolbar label {
-  display: grid;
-  gap: 4px;
-  flex: 1;
-  min-width: 180px;
-}
-.website-changes input:not([type='checkbox']),
-.website-changes select {
-  min-height: 44px;
-  background: var(--background);
-  border: 1px solid var(--border);
-  padding: 8px;
-}
-.website-change-list [role='checkbox'] {
-  width: 44px;
-  height: 44px;
-  flex-shrink: 0;
-}
-.website-changes button,
 .publication-flow button {
   min-height: 44px;
 }
@@ -1028,7 +1075,6 @@ body[data-workspace='content'] {
 .publication-flow [role='checkbox'] {
   min-height: 0;
 }
-.website-change-list a,
 .publication-issues a,
 .publication-result a {
   display: inline-flex;
@@ -1053,41 +1099,6 @@ body[data-workspace='content'] {
 }
 .publication-heading h1 {
   margin-bottom: 8px;
-}
-.publication-steps {
-  display: flex;
-  gap: 24px;
-  margin-block: 24px;
-  padding: 0;
-  list-style: none;
-}
-.publication-steps li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-}
-.publication-steps li > span {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-}
-.publication-steps svg {
-  width: 20px;
-  height: 20px;
-}
-.publication-steps [aria-current='step'] {
-  color: var(--foreground);
-  font-weight: 600;
-}
-.publication-steps [aria-current='step'] > span {
-  background: var(--primary);
-  color: var(--primary-foreground);
-  border-color: var(--primary);
 }
 .publication-review-grid {
   display: grid;
@@ -1249,24 +1260,6 @@ body[data-workspace='content'] {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.publication-selected {
-  margin-block: 16px;
-  padding: 12px 16px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-.publication-selected summary {
-  cursor: pointer;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-}
-.publication-selected li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
 [data-slot='sheet-content'].publication-history-sheet {
   width: min(560px, 100vw);
   max-width: 560px;
@@ -1413,62 +1406,5 @@ body[data-workspace='content'] {
   .publication-preview-pane {
     position: sticky;
     top: 0;
-  }
-}
-.website-changes nav {
-  display: flex;
-  gap: 12px;
-  margin-block: 16px;
-}
-@media (min-width: 1440px) and (max-width: 1599px) {
-  .staff-shell-header {
-    padding-inline: 16px;
-    gap: 8px;
-  }
-  .staff-brand img {
-    width: 180px;
-  }
-  .staff-area-link {
-    gap: 6px;
-    padding-inline: 8px;
-  }
-}
-/* Area links and header utilities only fit together from 1920px; below that the utilities stay in Menu. */
-@media (min-width: 1440px) and (max-width: 1919px) {
-  .staff-header-utilities {
-    display: none;
-  }
-  .staff-header-context {
-    margin-left: auto;
-  }
-  .staff-menu-trigger {
-    display: inline-flex;
-  }
-}
-
-@media (max-width: 639px) {
-  .cms-entry-row {
-    display: grid;
-    grid-template-columns: 48px minmax(0, 1fr);
-    column-gap: 12px;
-    row-gap: 4px;
-  }
-  .cms-entry-row > :first-child {
-    grid-row: 1 / 3;
-  }
-  .cms-entry-summary {
-    grid-column: 2;
-    margin-left: 0;
-    min-width: 0;
-  }
-}
-/* Wide rows: the title takes a fixed column so every status starts at the same x instead of the far edge. */
-@media (min-width: 1024px) {
-  .cms-entry-row > .min-w-0 {
-    flex: 0 0 360px;
-  }
-  .cms-entry-summary {
-    margin-left: 24px;
-    min-width: 0;
   }
 }

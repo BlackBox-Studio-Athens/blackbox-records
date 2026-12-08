@@ -23,30 +23,27 @@ test('the Distro Text card reads rich descriptions and respects a cleared descri
 });
 
 test('release summaries read the stored values in plain language', () => {
-  const summaries = releaseCardSummaries(
-    {
-      title: 'Lotus',
-      artist: 'artist-1',
-      catalog_number: 'BBR#014',
-      release_date: '2026-12-05',
-      cover_image: { id: 'img' },
-      cover_image_alt: 'Cover',
-      gallery: [{}, {}],
-      formats: ['Vinyl', 'CD'],
-      product_condition: 'new',
-      bandcamp_embed_url: 'https://x.bandcamp.com/album/lotus',
-      singles: [{}],
-      tracklist: { format: 'vinyl', sides: [{ label: 'A', tracks: [{ title: 'One' }, { title: 'Two' }] }] },
-      credits: [{}],
-      summary: 'Short',
-      show_on_home: true,
-      releases_priority: 2,
-      product_safety: { review_status: 'verified' },
-    },
-    new Map([['artist-1', 'Sidus']]),
-  );
+  const summaries = releaseCardSummaries({
+    title: 'Lotus',
+    artist: 'artist-1',
+    catalog_number: 'BBR#014',
+    release_date: '2026-12-05',
+    cover_image: { id: 'img' },
+    cover_image_alt: 'Cover',
+    gallery: [{}, {}],
+    formats: ['Vinyl', 'CD'],
+    product_condition: 'new',
+    bandcamp_embed_url: 'https://x.bandcamp.com/album/lotus',
+    singles: [{}],
+    tracklist: { format: 'vinyl', sides: [{ label: 'A', tracks: [{ title: 'One' }, { title: 'Two' }] }] },
+    credits: [{}],
+    summary: 'Short',
+    show_on_home: true,
+    releases_priority: 2,
+    product_safety: { review_status: 'verified' },
+  });
   expect(summaries).toEqual({
-    basics: 'Lotus · Sidus · BBR#014 · Sat 05 Dec 2026',
+    basics: 'Sat 05 Dec 2026',
     artwork: 'Cover with description · 2 photos',
     formats: 'Vinyl, CD · new',
     listening: 'Bandcamp, 1 single',
@@ -68,7 +65,7 @@ test('an empty release names what is missing', () => {
     home: 'Not on Home · automatic order',
     safety: 'Not started',
   });
-  expect(releaseCardSummaries({ title: 'Next', release_stage: 'upcoming' }).basics).toBe('Next · Upcoming');
+  expect(releaseCardSummaries({ title: 'Next', release_stage: 'upcoming' }).basics).toBe('Upcoming');
   expect(safetySummary({ product_type: 'Cassette' })).toBe('Not verified yet');
 });
 

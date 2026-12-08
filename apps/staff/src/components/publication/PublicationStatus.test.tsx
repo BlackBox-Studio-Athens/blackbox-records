@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import PublicationStatus, { summarizePublicationStatus } from './PublicationStatus';
+import PublicationStatus, { summarizePublicationStatus, watchPublication } from './PublicationStatus';
 import type { ContentPublication } from '../../lib/backend/content-publication-api';
 
 const publication = (id: string, status: ContentPublication['status'], requestedAt: number): ContentPublication => ({
@@ -74,4 +74,35 @@ it('offers a contextual status retry when reads fail', () => {
     <PublicationStatus items={[]} message="" statusError="Connection lost" refresh={async () => {}} />,
   );
   expect(html).toContain('aria-label="Check publication status"');
+});
+
+describe('watchPublication', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('reads every 500 ms for 10 s, every 2 s until 60 s, then every 30 s, and pauses after 30 minutes', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('navigator', { onLine: true });
+    const check = vi.fn(async () => {});
+    const paused = vi.fn();
+    const stop = watchPublication(check, paused);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(9_500);
+    expect(check).toHaveBeenCalledTimes(20);
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(check).toHaveBeenCalledTimes(45);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(check).toHaveBeenCalledTimes(46);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(paused).toHaveBeenCalledTimes(1);
+    const reads = check.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(check).toHaveBeenCalledTimes(reads);
+    stop();
+  });
 });

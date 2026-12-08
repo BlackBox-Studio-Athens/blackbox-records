@@ -54,6 +54,7 @@ import {
   pendingCountSchema,
   pendingChangeKey,
   pendingChangeSchema,
+  pendingForOtherItem,
   stockChangeReasons,
   type StockChangeReason,
   type Stocktake,
@@ -349,10 +350,12 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
         JSON.parse(sessionStorage.getItem(pendingChangeKey) ?? 'null'),
       );
       const stored = stocktakeSchema.safeParse(JSON.parse(sessionStorage.getItem(stocktakeKey) ?? 'null'));
+      // The opened item stays shown; the alert says another item's update is unconfirmed and links to it.
       if (
-        embedded &&
-        ((pending.success && pending.data.variantId !== variantId) ||
-          (pendingChange.success && pendingChange.data.variantId !== variantId))
+        pendingForOtherItem(variantId, [
+          pending.success ? pending.data : null,
+          pendingChange.success ? pendingChange.data : null,
+        ])
       ) {
         setOtherPending(true);
         if (variantId) void loadVariant(variantId, false);

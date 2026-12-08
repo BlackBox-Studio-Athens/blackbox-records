@@ -1,11 +1,34 @@
 import { EditorialApiError } from './editorial-api';
 import { extractSafeProblemDetail } from './problem-details';
+import { publicationRejectionCodes, type PublicationRejectionCode } from '@blackbox/content-model';
 import type {
   PublicationRecord,
   PublicationReview,
   PublicationReviewInput,
   PublicationComparisonData,
 } from '@blackbox/content-model';
+
+export type { PublicationRejectionCode } from '@blackbox/content-model';
+
+export class ContentPublicationError extends EditorialApiError {
+  constructor(
+    status: number,
+    readonly code: PublicationRejectionCode,
+    detail: string,
+  ) {
+    super(status, detail);
+  }
+}
+
+async function publicationError(response: Response, fallback: string) {
+  const body: unknown = await response.json().catch(() => null);
+  const code = body && typeof body === 'object' && 'code' in body ? body.code : undefined;
+  return new ContentPublicationError(
+    response.status,
+    publicationRejectionCodes.find((known) => known === code) ?? 'publication_conflict',
+    extractSafeProblemDetail(body, fallback),
+  );
+}
 
 export type ContentPublication = {
   id: string;
@@ -42,10 +65,7 @@ export async function readPublicationReview(
   signal?: AbortSignal,
 ): Promise<PublicationReview> {
   const response = await publicationRequest(base, 'publication-review', input, signal);
-  if (!response.ok) {
-    const result = await response.json().catch(() => null);
-    throw new EditorialApiError(response.status, result?.error ?? 'Review could not load. Retry.');
-  }
+  if (!response.ok) throw await publicationError(response, 'Review could not load. Retry.');
   return response.json();
 }
 export async function readPublicationStatus(base: string, id: string): Promise<ContentPublication | null> {
@@ -103,16 +123,13 @@ export async function publishSavedContent(
   input: SelectedPublicationRequest,
 ): Promise<ContentPublication> {
   const response = await publicationRequest(base, 'content-publications', input);
-  if (!response.ok) {
-    const detail = extractSafeProblemDetail(await response.json().catch(() => null), '');
-    throw new EditorialApiError(
-      response.status,
-      detail ||
-        (response.status === 409
-          ? 'Load the saved version before publishing again.'
-          : 'Publication could not be confirmed. Check status or retry.'),
+  if (!response.ok)
+    throw await publicationError(
+      response,
+      response.status === 409
+        ? 'Load the saved version before publishing again.'
+        : 'Publication could not be confirmed. Check status or retry.',
     );
-  }
   return response.json() as Promise<ContentPublication>;
 }
 

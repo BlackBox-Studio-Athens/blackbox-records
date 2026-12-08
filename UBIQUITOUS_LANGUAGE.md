@@ -2,25 +2,33 @@
 
 Use label members' words in the workspace. Internal service names remain precise and do not become ordinary UI instructions.
 
-| Term                         | Meaning                                                                       |
-| ---------------------------- | ----------------------------------------------------------------------------- |
-| Artist                       | Band or performer                                                             |
-| Release                      | A BlackBox musical release; may be website-only                               |
-| Distro                       | Music distributed for another label                                           |
-| Merch                        | Clothing or other merchandise                                                 |
-| Format / option              | A sellable version, named concretely, such as Black vinyl LP                  |
-| Copies on hand               | Physical music inventory; use units for merch                                 |
-| Available online             | Conservative quantity available to checkout; may be lower than copies on hand |
-| Draft                        | Never-published editorial work                                                |
-| Unpublished changes          | Private changes to a previously published entry                               |
-| On the website               | This entry's verified accepted revision                                       |
-| Updating website…            | A publication operation is pending                                            |
-| Update not confirmed         | The result is uncertain; check status before retrying                         |
-| Confirmation email delivered | Email delivery only; says nothing about parcel dispatch                       |
+| Term                         | Meaning                                                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------------------- |
+| Artist                       | Band or performer                                                                        |
+| Release                      | A BlackBox musical release; may be website-only                                          |
+| Distro                       | Music distributed for another label                                                      |
+| Merch                        | Clothing or other merchandise                                                            |
+| Format / option              | A sellable version, named concretely, such as Black vinyl LP                             |
+| On hand                      | Copies physically in the office, including paid copies not yet sent; use units for merch |
+| Sold, not sent               | Copies in paid orders that still need sending                                            |
+| For sale                     | Copies people can still buy, anywhere                                                    |
+| For sale online              | The part of For sale that the website may sell                                           |
+| In checkouts                 | Copies held by open website checkouts                                                    |
+| Draft                        | Never-published editorial work                                                           |
+| Saved                        | Private changes are kept; nothing changed on the website                                 |
+| Unpublished changes          | Saved private changes to a previously published entry                                    |
+| On the website               | This entry's verified accepted revision, including its price                             |
+| Updating website…            | A publication operation is running                                                       |
+| Check needed                 | The result is uncertain; Check again before retrying                                     |
+| Confirmation email delivered | Email delivery only; says nothing about parcel dispatch                                  |
+
+On hand = For sale + Sold, not sent. For sale online is never more than For sale. Do not use We have, Allocated online, Available online, Available to buy online or Online for stock quantities, and do not use Update not confirmed or Publication interrupted for an uncertain publication.
+
+The shop is part of the website: one website state covers text, photos and price. Verbs have one meaning: **Save** keeps private changes, **Publish** puts saved changes on the website, **Discard** throws away changes and keeps the entry, **Move to trash** removes an entry. Do not use Delete.
 
 Avoid records, collections, revisions, staging, and Checkout Sessions in routine instructions. Technical reconciliation identifiers remain available in secondary details. Saving a draft, publishing website changes, setting a price and recording stock are distinct effects. Sold out is valid catalog availability, not an error.
 
-Use **Count stock**, **Counting progress**, and **Finish counting** in staff instructions. **Available to buy online** means the quantity customers may buy through the website, not total physical inventory. Use **copies** for music and **units** for merchandise. **Review website changes** discovers saved drafts and lets members publish one or several explicitly selected entries; it is not a price or stock operation.
+Use **Count stock**, **Counting progress**, and **Finish counting** in staff instructions. Use **copies** for music and **units** for merchandise. **Review website changes** discovers saved drafts and lets members publish one or several explicitly selected entries; it is not a price or stock operation.
 
 ## Physical-edition tracklists
 

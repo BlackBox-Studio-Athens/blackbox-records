@@ -10,13 +10,22 @@ import {
   publicationReviewSchema,
   type PublicationReview,
   type PublicationReviewInput,
+  type PublicationRejectionCode,
   type ContentSnapshot,
 } from '@blackbox/content-model';
 import { readPublicationPointer, readPublicationBaseline, type PublicationEnvironment } from './published-storage';
 import { projectPublicationStoreItems, readPublicationMedia, readRevisionContent } from './publication-projection';
 import { readPublicationCatalog } from './item-publication-recovery';
 
-export class PublicationReviewConflict extends Error {}
+export class InvalidPublication extends Error {
+  constructor(
+    message: string,
+    readonly code: PublicationRejectionCode = 'publication_conflict',
+  ) {
+    super(message);
+  }
+}
+export class PublicationReviewConflict extends InvalidPublication {}
 type Dependencies = {
   runtime: EmDashRuntime;
   bucket: R2Bucket;
@@ -34,10 +43,16 @@ export async function reviewPublication(input: PublicationReviewInput, deps: Dep
   const selected = publicationReviewSchema.parse(input);
   const current = await readPublicationPointer(deps.bucket, deps.environment);
   if (!current)
-    throw new PublicationReviewConflict('The website has no published baseline. Ask a label administrator.');
+    throw new PublicationReviewConflict(
+      'A label administrator must set up the website before you can publish.',
+      'publication_baseline_missing',
+    );
   const baseline = current.pointer.snapshotSha256;
   if (selected.baseline && selected.baseline !== baseline)
-    throw new PublicationReviewConflict('The website changed. Review the latest comparison before publishing.');
+    throw new PublicationReviewConflict(
+      'The website changed. Review the latest comparison before publishing.',
+      'website_changed',
+    );
   const { snapshot, storedSnapshot } = await readPublicationBaseline(deps.bucket, deps.environment, baseline);
   const review: PublicationReview = {
     baseline,
@@ -57,16 +72,29 @@ export async function reviewPublication(input: PublicationReviewInput, deps: Dep
   let candidate: ContentSnapshot = { ...snapshot, records: [...snapshot.records] };
   let catalog: Awaited<ReturnType<typeof readPublicationCatalog>> | undefined;
   for (const record of selected.records) {
-    if (!isCmsCollection(record.collection)) throw new PublicationReviewConflict('Unsupported collection.');
+    if (!isCmsCollection(record.collection))
+      throw new PublicationReviewConflict('This collection cannot be published.', 'invalid_publication_request');
     reads++;
     const result = await deps.runtime.handleContentGet(record.collection, record.recordId);
-    if (!result.success) throw new PublicationReviewConflict('A selected entry is unavailable. Return to selection.');
+    if (!result.success)
+      throw new PublicationReviewConflict(
+        'A selected entry is unavailable. Return to selection.',
+        'publication_selection_unavailable',
+      );
     const { item, _rev } = result.data;
-    if (!_rev) throw new PublicationReviewConflict('The saved version is unavailable. Reload the entry.');
+    if (!_rev)
+      throw new PublicationReviewConflict(
+        'The saved version is unavailable. Reload the entry.',
+        'publication_selection_unavailable',
+      );
     if (record.expectedRevision && record.expectedRevision !== _rev)
-      throw new PublicationReviewConflict('A selected draft changed. Review its latest saved version.');
+      throw new PublicationReviewConflict(
+        'A selected draft changed. Review its latest saved version.',
+        'selected_draft_changed',
+      );
     const revisionId = item.draftRevisionId ?? item.liveRevisionId;
-    if (!revisionId) throw new PublicationReviewConflict('Save the selected entry before reviewing.');
+    if (!revisionId)
+      throw new PublicationReviewConflict('Save the selected entry before reviewing.', 'incomplete_drafts');
     reads++;
     const revision = await deps.runtime.handleRevisionGet(revisionId);
     if (
@@ -74,7 +102,10 @@ export async function reviewPublication(input: PublicationReviewInput, deps: Dep
       revision.data.item.entryId !== item.id ||
       revision.data.item.collection !== record.collection
     )
-      throw new PublicationReviewConflict('The saved version is unavailable. Review again.');
+      throw new PublicationReviewConflict(
+        'The saved version is unavailable. Review again.',
+        'publication_selection_unavailable',
+      );
     const { _slug, ...after } = await readRevisionContent(deps.runtime, revision.data.item);
     if (record.collection === 'navigation')
       for (const key of ['show_in_header', 'show_in_footer'])
@@ -82,7 +113,11 @@ export async function reviewPublication(input: PublicationReviewInput, deps: Dep
     const slug = String(_slug ?? item.slug);
     const before = storedSnapshot.records.find((r) => r.collection === record.collection && r.id === record.recordId);
     if (selected.action === 'withdraw') {
-      if (!before) throw new PublicationReviewConflict('The selected entry is not on the website.');
+      if (!before)
+        throw new PublicationReviewConflict(
+          'The selected entry is not on the website.',
+          'publication_selection_unavailable',
+        );
       review.entries.push({
         action: 'withdraw',
         collection: record.collection,
@@ -218,7 +253,11 @@ export async function reviewPublication(input: PublicationReviewInput, deps: Dep
   }
   // One read per distinct selected image; never scan the media library or unrelated drafts.
   const ids = [...new Set(review.entries.flatMap((entry) => contentMediaIds(entry.after)))];
-  if (ids.length > 100) throw new PublicationReviewConflict('Select fewer image-heavy entries (maximum 100 images).');
+  if (ids.length > 100)
+    throw new PublicationReviewConflict(
+      'Select fewer image-heavy entries (maximum 100 images).',
+      'publication_selection_too_large',
+    );
   for (const id of ids) {
     const accepted = snapshot.media.find((m) => m.id === id);
     if (accepted) continue;

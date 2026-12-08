@@ -25,6 +25,10 @@ export type Stocktake = z.infer<typeof stocktakeSchema>;
 export const stocktakeKey = 'blackbox-stocktake';
 export const pendingCountKey = 'blackbox-pending-count';
 export const pendingChangeKey = 'blackbox-pending-change';
+
+/** Whether a retained count or change belongs to another item than the one opened; that item's update is unconfirmed. */
+export const pendingForOtherItem = (variantId: string | null, retained: readonly ({ variantId: string } | null)[]) =>
+  !!variantId && retained.some((entry) => !!entry && entry.variantId !== variantId);
 export const pendingChangeSchema = z.object({
   variantId: z.string().min(1),
   delta: z

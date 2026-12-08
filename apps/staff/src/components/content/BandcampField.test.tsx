@@ -84,18 +84,19 @@ test('a failed page lookup links to the Bandcamp page with one recovery instruct
   expect(html).not.toContain('Resolve, revert or clear');
 });
 
-test('a page Bandcamp does not have offers the suggested address as one action', () => {
+test('a page Bandcamp did not let us check offers a similar release as one action', () => {
   const suggestion = BandcampPage.parse('https://jointhebruce.bandcamp.com/album/resurrection')!;
   seeded.input = {
     status: 'failed',
     text: 'https://thebruce.bandcamp.com/album/resurrection',
-    message: 'Bandcamp has no album or track at this link.',
+    message:
+      'Bandcamp did not let us check this link. A similar release exists at jointhebruce.bandcamp.com/album/resurrection.',
     suggestion,
   } satisfies BandcampInput;
   const html = renderToStaticMarkup(
     <BandcampField stored="" base="" disabled={false} errors={[]} onChange={() => undefined} />,
   );
   seeded.input = undefined;
-  expect(html.replaceAll('<wbr/>', '')).toContain('Use jointhebruce.bandcamp.com/album/resurrection');
-  expect(html).toContain('Bandcamp has no album or track at this link.');
+  expect(html).toContain('>Use this link</button>');
+  expect(html).toContain('A similar release exists at jointhebruce.bandcamp.com/album/resurrection.');
 });

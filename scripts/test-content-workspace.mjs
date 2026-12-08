@@ -50,6 +50,13 @@ function withOpenEditorCards(browser) {
   browser.newPage = async (...args) => (await browser.newContext(...args)).newPage();
   return browser;
 }
+// A record page returns to its list through the breadcrumb section link, which keeps the list position.
+async function backToList(page, section) {
+  await page
+    .getByRole('navigation', { name: 'Breadcrumb', exact: true })
+    .getByRole('link', { name: section, exact: true })
+    .click();
+}
 const media = [
   {
     id: 'artist-photo',
@@ -228,6 +235,14 @@ if (sellingJourney)
     // Catalog numbers are unique across releases.
     data: { ...structuredClone(data.releases), title: 'Retained stocked CD', catalog_number: 'BBR#002' },
   });
+const strictSelling = (id) => ({
+  cmsSourceId: id,
+  sourceId: id,
+  sourceKind: 'release',
+  catalogRevision: 1,
+  stockRevision: 3,
+  preorderOpen: false,
+});
 const sellingFixture = {
   amount: null,
   revision: 0,
@@ -282,7 +297,21 @@ const state = {
   overviewOrdersFailure: false,
   compactProbe: null,
   requests: [],
+  // Review changes states: a required draft, a live-shop confirmation, a refused code, a queued job, a held stage.
+  reviewDependency: false,
+  liveConfirmation: false,
+  refusal: null,
+  queued: false,
+  stage: null,
+  itemPublication: null,
+  // The website baseline moves with every accepted publication, as the snapshot pointer does.
+  baseline: 0,
 };
+const baselineOf = () => state.baseline.toString(16).padStart(64, 'a');
+const problem = (code, detail, status = 409) => ({
+  status,
+  body: { type: `/problems/${code}`, title: 'Publication refused', status, code, detail },
+});
 const publications = [];
 // EmDash blackbox-editorial plugin KV stand-in: price drafts with compare-and-set revisions.
 const priceDrafts = new Map();
@@ -332,6 +361,12 @@ const server = createServer(async (req, res) => {
         if (typeof body?.[key] === 'number') state[key] = Math.min(10_000, Math.max(0, body[key]));
       for (const key of ['overviewDraftFailure', 'overviewPublicationFailure', 'overviewOrdersFailure'])
         if (typeof body?.[key] === 'boolean') state[key] = body[key];
+      if (body && 'itemPublication' in body)
+        state.itemPublication = body.itemPublication === 'completed' ? 'completed' : null;
+      for (const key of ['reviewDependency', 'liveConfirmation', 'queued'])
+        if (typeof body?.[key] === 'boolean') state[key] = body[key];
+      if (body && 'refusal' in body) state.refusal = typeof body.refusal === 'string' ? body.refusal : null;
+      if (body && 'stage' in body) state.stage = typeof body.stage === 'string' ? body.stage : null;
       return ok({
         saveCount: state.saveCount,
         previewRequests: state.previewRequests.length,
@@ -359,13 +394,74 @@ const server = createServer(async (req, res) => {
       if ((!url.search || url.searchParams.get('view') === 'overview') && state.overviewDraftDelay)
         await new Promise((resolve) => setTimeout(resolve, state.overviewDraftDelay));
       if ((!url.search || url.searchParams.get('view') === 'overview') && state.overviewDraftFailure) return fail(503);
+      // The shell's Review changes count and the Overview To do read the same saved changes.
+      if (['review-count', 'todo'].includes(url.searchParams.get('view'))) {
+        const waiting = Object.entries(records).flatMap(([collection, entries]) =>
+          entries
+            .filter((item) => !(item.liveRevisionId && !item.draftRevisionId))
+            .map((item) => ({ entryId: item.id, collection, title: String(item.data.title ?? collection) })),
+        );
+        const count = { total: true, count: waiting.length };
+        if (url.searchParams.get('view') === 'review-count') return json({ kind: 'ready', value: count });
+        const none = { total: true, count: 0 };
+        return json({
+          changes: { kind: 'ready', value: { count, firstEntries: waiting.slice(0, 3) } },
+          // The Worker reports a failed orders read as unavailable beside the sources it could read.
+          orders: state.overviewOrdersFailure
+            ? { kind: 'unavailable' }
+            : { kind: 'ready', value: { toShip: { kind: 'empty' }, waitingForStock: none, needsReview: none } },
+          checks: { kind: 'ready', value: { kind: 'complete', entries: [] } },
+          recentlyDone: { kind: 'ready', value: [] },
+        });
+      }
+      if (url.searchParams.get('view') === 'entry-changes') {
+        const section = url.searchParams.get('collection');
+        const item = records[section]?.find((row) => row.id === url.searchParams.get('id'));
+        if (!item) return json({ kind: 'unavailable' });
+        const priceDraft = priceDrafts.has(`${section}:${item.id}`);
+        if (!item.liveRevisionId) return json({ kind: 'ready', value: { kind: 'draft', priceDraft } });
+        const live = item.liveData ?? item.data;
+        const changedFields = [...new Set([...Object.keys(item.data), ...Object.keys(live)])].filter(
+          (key) => JSON.stringify(item.data[key]) !== JSON.stringify(live[key]),
+        );
+        return json({ kind: 'ready', value: { kind: 'published', changedFields, priceDraft } });
+      }
+      // The picker read: saved data by position, no website states, counts or selling.
+      if (url.searchParams.get('view') === 'picker') {
+        const search = (url.searchParams.get('q') ?? '').toLowerCase();
+        const offset = Number(url.searchParams.get('cursor') ?? 0);
+        const limit = Number(url.searchParams.get('limit') ?? 25);
+        const matching = (records[url.searchParams.get('collection')] ?? []).filter(
+          (item) =>
+            !search ||
+            String(item.data.title ?? '')
+              .toLowerCase()
+              .includes(search),
+        );
+        return ok({
+          items: matching
+            .slice(offset, offset + limit)
+            .map(({ id, slug, data }) => ({ id, slug, data, artistTitle: null })),
+          ...(matching.length > offset + limit ? { nextCursor: String(offset + limit) } : {}),
+        });
+      }
       const collection = url.searchParams.get('collection');
       const id = url.searchParams.get('id');
       const q = (url.searchParams.get('q') ?? '').toLowerCase();
       const area = url.searchParams.get('area') ?? 'all';
       const scope = url.searchParams.get('scope') ?? 'all';
       const format = url.searchParams.get('format');
-      const items = Object.entries(records).flatMap(([section, entries]) =>
+      // The list read rejects a status filter, as the Worker route does.
+      if (collection && url.searchParams.has('status')) return fail(400);
+      const stateOf = (item) =>
+        item.draftRevisionId
+          ? item.liveRevisionId
+            ? 'changes'
+            : 'draft'
+          : item.liveRevisionId
+            ? 'published'
+            : 'draft';
+      const listed = Object.entries(records).flatMap(([section, entries]) =>
         (section === collection || !collection) &&
         (scope === 'all' || (scope === 'catalog') === ['artists', 'releases', 'distro'].includes(section))
           ? entries
@@ -388,13 +484,13 @@ const server = createServer(async (req, res) => {
               .map((item) => ({
                 ...item,
                 collection: section,
-                publicationState: item.draftRevisionId
-                  ? item.liveRevisionId
-                    ? 'changes'
-                    : 'draft'
-                  : item.liveRevisionId
-                    ? 'published'
-                    : 'draft',
+                updatedAt: item.updatedAt ?? '2026-12-01T10:00:00.000Z',
+                artistTitle: null,
+                liveRevisionId: item.liveRevisionId ?? null,
+                draftRevisionId: item.draftRevisionId ?? null,
+                acceptedRevisionId: null,
+                orderRevision: ['navigation', 'socials'].includes(section) ? `order-${item._rev}` : null,
+                publicationState: stateOf(item),
                 selling:
                   section === 'releases' && item.id === 'releases-retained'
                     ? {
@@ -407,6 +503,7 @@ const server = createServer(async (req, res) => {
                         currencyCode: 'EUR',
                         catalogAvailability: 'withheld',
                         freshUntil: null,
+                        ...strictSelling('releases-retained'),
                       }
                     : section === 'releases' && item.id === 'releases-1'
                       ? {
@@ -419,20 +516,55 @@ const server = createServer(async (req, res) => {
                           currencyCode: 'EUR',
                           catalogAvailability: 'published',
                           freshUntil: null,
+                          ...strictSelling('releases-1'),
                         }
                       : null,
                 priceDraft: priceDrafts.get(`${section}:${item.id}`) ?? null,
               }))
           : [],
       );
-      if (url.searchParams.get('sort') === 'title')
+      const items = [...listed];
+      const sort = url.searchParams.get('sort');
+      if (sort === 'title')
         items.sort((a, b) => String(a.data.title).localeCompare(String(b.data.title)) || a.id.localeCompare(b.id));
+      if (sort === 'updated') items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      if (!sort && ['navigation', 'socials'].includes(collection))
+        items.sort((a, b) => Number(a.data.order ?? 0) - Number(b.data.order ?? 0));
       const offset = Number(url.searchParams.get('cursor') ?? 0);
       const limit = Number(url.searchParams.get('limit') ?? 25);
+      // total covers the whole collection, as the Worker list read does.
+      // The Staff list read is strict: rows carry no editor revision or live copy.
+      const listRead = collection && !id && !url.searchParams.has('variantId');
       return ok({
-        items: items.slice(offset, offset + limit),
+        items: items
+          .slice(offset, offset + limit)
+          .map(({ _rev, liveData, ...item }) => (listRead ? item : { ...item, _rev, liveData })),
+        total: (records[collection] ?? []).length,
         nextCursor: items.length > offset + limit ? String(offset + limit) : undefined,
       });
+    }
+    if (url.pathname === '/_emdash/api/blackbox/link-order' && req.method === 'PUT') {
+      const links = records[body?.collection];
+      const entries = Array.isArray(body?.entries) ? body.entries : [];
+      if (!['navigation', 'socials'].includes(body?.collection) || entries.length !== links.length) return fail(400);
+      const rows = entries.map(({ id, expectedRevision }) => {
+        const link = links.find((row) => row.id === id);
+        return link && `order-${link._rev}` === expectedRevision ? link : null;
+      });
+      if (rows.some((row) => !row))
+        return json(
+          { type: '/problems/order_conflict', code: 'order_conflict', title: 'Conflict', detail: 'Links changed.' },
+          409,
+        );
+      const changedIds = rows
+        .map((link, index) => [link, index])
+        .filter(([link, order]) => link.data.order !== order)
+        .map(([link, order]) => {
+          link.data = { ...link.data, order };
+          link._rev = String(Number(link._rev) + 1);
+          return link.id;
+        });
+      return ok({ changedIds });
     }
     if (url.pathname === '/_emdash/api/plugins/blackbox-editorial/price-drafts') {
       if (req.method === 'GET') {
@@ -603,7 +735,7 @@ const server = createServer(async (req, res) => {
           detail: {
             variantId,
             expectedRevision: sellingFixture.revision || 1,
-            requiresLiveConfirmation: false,
+            requiresLiveConfirmation: state.liveConfirmation,
             price: {
               kind: 'fixed',
               currencyCode: 'EUR',
@@ -639,6 +771,8 @@ const server = createServer(async (req, res) => {
     }
     if (/^\/api\/internal\/variants\/[^/]+\/publication$/.test(url.pathname)) {
       sellingFixture.publicationReads++;
+      if (req.method === 'POST' && state.itemPublication === 'completed')
+        return json({ operationId: body.operationId, status: 'completed', publicationId: null });
       const item =
         url.pathname.split('/')[4] === 'variant_retained'
           ? records.releases.find((entry) => entry.id === 'releases-retained')
@@ -652,6 +786,8 @@ const server = createServer(async (req, res) => {
         cmsSourceId: item.id,
         availability: 'withheld',
         pending: null,
+        publicationStatus: null,
+        startedAt: null,
       });
     }
     if (/^\/api\/internal\/variants\/[^/]+\/stock\/preorder$/.test(url.pathname) && req.method === 'PATCH') {
@@ -762,8 +898,10 @@ const server = createServer(async (req, res) => {
             record.expectedRevision &&
             record.expectedRevision !== records[record.collection].find((item) => item.id === record.recordId)?._rev,
         )
-      )
-        return json({ error: 'Saved draft changed. Review again.' }, 409);
+      ) {
+        const refused = problem('selected_draft_changed', 'A selected draft changed. Review its latest saved version.');
+        return json(refused.body, refused.status);
+      }
       const entries = body.records.map((record) => {
         const item = records[record.collection].find((item) => item.id === record.recordId);
         return {
@@ -777,12 +915,29 @@ const server = createServer(async (req, res) => {
           issues: [],
         };
       });
+      // The required draft is referenced from the news entry, as a review dependency always is.
+      if (state.reviewDependency)
+        for (const entry of entries.filter((entry) => entry.collection === 'news'))
+          entry.after = { ...entry.after, artist: 'artists-2' };
       return json({
-        baseline: 'a'.repeat(64),
+        baseline: baselineOf(),
         environment: 'local',
         publicUrl: expectedWebsiteUrl,
         entries,
-        dependencies: [],
+        dependencies:
+          state.reviewDependency &&
+          body.records.some((record) => record.collection === 'news') &&
+          !body.records.some((record) => record.recordId === 'artists-2')
+            ? [
+                {
+                  collection: 'artists',
+                  recordId: 'artists-2',
+                  title: records.artists[1].data.title,
+                  requiredBy: entries.find((entry) => entry.collection === 'news').title,
+                  available: true,
+                },
+              ]
+            : [],
         media: Object.fromEntries(
           media.map((item) => [item.id, { src: `/preview-test.png`, width: 96, height: 96, format: 'png' }]),
         ),
@@ -804,12 +959,34 @@ const server = createServer(async (req, res) => {
       const publication = publications.find((item) => item.id === url.pathname.split('/').at(-1));
       if (!publication) return json({ error: 'Not found' }, 404);
       if (state.publication !== 'pending') publication.status = state.publication;
+      if (publication.status === 'pending') {
+        // Stages advance with time unless a state is held: queued behind another job, or one held stage.
+        const elapsed = Date.now() - publication.requestedAt;
+        publication.stage = state.queued
+          ? 'queued'
+          : (state.stage ?? (elapsed < 400 ? 'preparing' : elapsed < 800 ? 'verifying' : 'confirming'));
+      } else publication.stage = undefined;
       return json(publication);
     }
     if (['/_emdash/api/blackbox/publications', '/_emdash/api/blackbox/content-publications'].includes(url.pathname)) {
       if (!body) {
         await new Promise((resolve) => setTimeout(resolve, state.overviewPublicationDelay));
         if (state.overviewPublicationFailure) return fail(503);
+      }
+      if (body && state.refusal) {
+        const reasons = {
+          website_changed: 'The website changed. Review the latest comparison before publishing.',
+          publication_dependency_required: 'Include the required drafts before publishing.',
+          incomplete_drafts: 'Resolve the highlighted issues before publishing.',
+          entry_already_updating: 'These changes are already updating the website.',
+          publication_unavailable: 'Publication is temporarily unavailable. Try again.',
+        };
+        const refused = problem(
+          state.refusal,
+          reasons[state.refusal] ?? 'The publication request conflicts with another request.',
+          state.refusal === 'publication_unavailable' ? 503 : 409,
+        );
+        return json(refused.body, refused.status);
       }
       if (body) {
         assert.equal(url.pathname, '/_emdash/api/blackbox/content-publications');
@@ -822,9 +999,18 @@ const server = createServer(async (req, res) => {
             if (publication.status === 'pending') publication.status = state.publication;
         const existing = publications.find((item) => item.id === body.id);
         if (existing) return json(existing);
+        if (body.baseline && body.baseline !== baselineOf()) {
+          const refused = problem(
+            'website_changed',
+            'The website changed. Review the latest comparison before publishing.',
+          );
+          return json(refused.body, refused.status);
+        }
+        state.baseline++;
         publications.unshift({
           id: body.id,
           status: state.publication,
+          stage: state.publication === 'pending' ? (state.queued ? 'queued' : (state.stage ?? 'preparing')) : undefined,
           requestedAt: Date.now(),
           environment: 'local',
           actorEmail: 'editor@example.com',
@@ -839,7 +1025,15 @@ const server = createServer(async (req, res) => {
       if (state.publication !== 'pending')
         for (const publication of publications)
           if (publication.status === 'pending') publication.status = state.publication;
-      return json({ items: publications });
+      // A queued job waits behind another pending publication.
+      return json({
+        items: state.queued
+          ? [
+              { id: 'publication-ahead', status: 'pending', stage: 'verifying', requestedAt: Date.now() - 1000 },
+              ...publications,
+            ]
+          : publications,
+      });
     }
     if (url.pathname.startsWith('/_emdash/api/media/file/')) {
       if (state.compactProbe) state.compactProbe.originalRequests++;
@@ -1120,8 +1314,8 @@ else if (process.argv.includes('--orders-shipping')) {
     const releaseArtist = page.getByRole('combobox', { name: 'Artist', exact: true });
     await releaseArtist.waitFor();
     assert.equal(await releaseArtist.getAttribute('aria-required'), 'true');
-    await page.getByRole('button', { name: 'Full text', exact: true }).click();
-    const fullText = page.getByRole('region', { name: 'Full text', exact: true });
+    // The Text section shows the full text editor directly; the journey opens every section.
+    const fullText = page.getByRole('group', { name: 'Full text', exact: true });
     const fullEditor = fullText.getByRole('textbox', { name: 'Full text', exact: true });
     await fullEditor.waitFor();
     assert.equal(await fullText.getByRole('button', { name: 'Insert image', exact: true }).count(), 1);
@@ -1245,19 +1439,17 @@ else if (process.argv.includes('--orders-shipping')) {
     assert.equal(reads, 0, 'Returning to the tab must not refresh workspace data');
     page.off('request', countRead);
     await page.clock.resume();
-    assert.equal(await page.getByRole('link', { name: 'Review changes', exact: true }).count(), 1);
-    assert.equal(await page.getByRole('button', { name: 'Review changes', exact: true }).count(), 0);
-    await page.getByRole('link', { name: 'Review changes', exact: true }).click();
+    assert.equal(await page.getByRole('link', { name: /^Review changes/ }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: /^Review changes/ }).count(), 0);
+    await page.getByRole('link', { name: /^Review changes/ }).click();
     await page.getByRole('link', { name: 'All saved changes', exact: true }).click();
-    await page.getByRole('heading', { name: 'Review website changes', exact: true }).waitFor();
-    await page
-      .getByRole('checkbox', { name: 'Select Incomplete recovery artist for publication', exact: true })
-      .check();
-    await page.getByRole('button', { name: 'Discard selected changes', exact: true }).click();
+    await page.getByRole('heading', { name: 'Review changes', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'More for Incomplete recovery artist', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Discard saved changes', exact: true }).click();
     await page.getByRole('alertdialog').waitFor();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
     await page.getByRole('alertdialog').waitFor({ state: 'hidden' });
-    await page.getByRole('link', { name: 'Incomplete recovery artist', exact: true }).waitFor({ state: 'hidden' });
+    await page.locator('.rv-entry-title', { hasText: 'Incomplete recovery artist' }).waitFor({ state: 'hidden' });
     assert.equal(
       records.artists.some((item) => item.data.title === 'Incomplete recovery artist'),
       false,
@@ -1271,7 +1463,10 @@ else if (process.argv.includes('--orders-shipping')) {
       data: { ...artist, title: `Bulk artist ${index}` },
     }));
     await page.reload();
-    await page.getByRole('link', { name: 'Bulk artist 0', exact: true }).waitFor();
+    await page
+      .locator('.rv-entry-title')
+      .filter({ hasText: /^Bulk artist 0$/ })
+      .waitFor();
     await page.getByRole('button', { name: 'Discard all changes', exact: true }).click();
     await page.getByRole('alertdialog').getByRole('heading', { name: 'Discard 28 changes?' }).waitFor();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Keep saved changes' }).click();
@@ -1291,6 +1486,13 @@ else if (process.argv.includes('--orders-shipping')) {
     await page.getByRole('alert').filter({ hasText: '1 changes discarded' }).waitFor();
     assert.equal(records.artists.length, 27, 'Conflict stops remaining writes');
     await page.unroute('**/_emdash/api/content/artists/bulk-1');
+    // Discard selected covers the ticked changes, 20 at most.
+    await page.getByRole('button', { name: 'Discard selected', exact: true }).click();
+    await page
+      .getByRole('alertdialog')
+      .getByRole('heading', { name: /^Discard \d+ changes\?$/ })
+      .waitFor();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Keep saved changes' }).click();
     await page.getByRole('button', { name: 'Discard all changes', exact: true }).click();
     await page.getByRole('alertdialog').getByRole('heading', { name: 'Discard 27 changes?' }).waitFor();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
@@ -1581,14 +1783,12 @@ else if (process.argv.includes('--orders-shipping')) {
         await page.getByRole('status').filter({ hasText: 'Pre-order ended.' }).waitFor();
       }
       await page.getByRole('button', { name: 'Menu', exact: true }).click();
-      const menu = page.getByRole('dialog', { name: 'Staff workspace', exact: true });
-      await fits(menu.getByRole('button', { name: 'Close', exact: true }), 'Menu close');
+      const menu = page.getByRole('dialog', { name: 'Staff navigation', exact: true });
       await fits(menu.getByRole('link', { name: 'Stock', exact: true }), 'Stock navigation');
       await capture('staff-menu-' + width);
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'hidden' });
-      await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Menu');
-      assert.equal(await page.locator(':focus').innerText(), 'Menu');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Menu');
       await page.goto(origin + '/stock/');
       await page.locator('.inventory-row').first().waitFor();
       await capture('staff-stock-' + width);
@@ -1644,7 +1844,7 @@ else if (process.argv.includes('--orders-shipping')) {
     await page.getByRole('button', { name: 'Retry save', exact: true }).click();
     await page.getByRole('status').filter({ hasText: 'Changes saved' }).waitFor();
     assert.equal(publications.length, 0, 'Mobile editing and stock writes never publish content');
-    // Menu keeps the header utilities below 1920px, so only the widest desktop has no Menu.
+    // The sidebar replaces Menu from 768px.
     await page.setViewportSize({ width: 1920, height: 1000 });
     await page.goto(origin + '/content/?collection=releases&id=releases-retained&tab=selling');
     await page.getByRole('textbox', { name: 'Price (EUR)', exact: true }).waitFor();
@@ -1673,15 +1873,17 @@ else if (process.argv.includes('--orders-shipping')) {
     await page.goto(`${origin}/stock/?variantId=variant_retained`);
     await page.getByRole('link', { name: 'Selling', exact: true }).click();
     await page.waitForURL(/collection=releases.*id=releases-retained.*tab=selling/);
-    await page.getByText('No price yet', { exact: true }).waitFor();
-    assert.equal(sellingFixture.publicationReads, 0, 'Unfinished setup must not mount publication preflight');
-    const amount = page.getByRole('textbox', { name: 'Price (EUR)', exact: true });
+    // The record page opens Edit price as a side sheet; stock stays on Stock.
+    const sheet = page.getByRole('dialog', { name: 'Edit price', exact: true });
+    await sheet.getByText('No price yet', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('tab', { name: 'Price & stock' }).count(), 0, 'Price lives on the record page');
+    const amount = sheet.getByRole('textbox', { name: 'Price (EUR)', exact: true });
     assert.equal(await amount.inputValue(), '');
-    await page.getByRole('combobox', { name: /^Format/ }).selectOption('CDs');
+    await sheet.getByRole('combobox', { name: /^Format/ }).selectOption('CDs');
     await amount.focus();
     await page.keyboard.type('12,50');
     await page.keyboard.press('Tab');
-    await page.getByText('Draft saved. Publish changes to make it live.', { exact: true }).waitFor();
+    await sheet.getByText('Unpublished change', { exact: true }).waitFor();
     assert.deepEqual(priceDrafts.get('releases:releases-retained')?.price, {
       kind: 'fixed',
       currencyCode: 'EUR',
@@ -1690,26 +1892,26 @@ else if (process.argv.includes('--orders-shipping')) {
     assert.equal(priceDrafts.get('releases:releases-retained')?.itemType, 'CDs');
     assert.equal(sellingFixture.writes.length, 0, 'Typing a price never changes the live price');
     await page.reload();
-    await page.getByText('Not live yet', { exact: true }).waitFor();
+    await sheet.getByText('Unpublished change', { exact: true }).waitFor();
     assert.equal(await amount.inputValue(), '12.50');
     await page.setViewportSize({ width: 320, height: 780 });
     assert.ok(
       await page.evaluate(() => document.documentElement.scrollWidth <= 320),
       'No horizontal overflow at 320px',
     );
-    assert.ok((await page.getByRole('button', { name: 'Undo price change', exact: true }).boundingBox()).height >= 44);
+    assert.ok((await sheet.getByRole('button', { name: 'Undo price change', exact: true }).boundingBox()).height >= 44);
     await page.screenshot({ path: resolve(artifacts, 'selling-initial-320.png'), fullPage: true });
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.getByRole('button', { name: /^Publish changes/ }).click();
+    await sheet.getByRole('button', { name: 'Check and publish', exact: true }).click();
     const goesLive = page.getByRole('region', { name: 'What goes live', exact: true });
     await goesLive.getByText('€12.50', { exact: true }).waitFor();
     await page.getByRole('checkbox', { name: /^Put this item on sale in the shop/ }).waitFor();
     assert.equal(await page.getByRole('checkbox', { name: /^Put this item on sale in the shop/ }).isChecked(), false);
     await page.screenshot({ path: resolve(artifacts, 'selling-desktop.png'), fullPage: true });
     await page.getByRole('button', { name: 'Back to editing', exact: true }).click();
-    await page.getByRole('tab', { name: 'Price & stock', exact: true }).click();
-    await page.getByRole('button', { name: 'Undo price change', exact: true }).click();
-    await page.waitForFunction(() => !document.body.innerText.includes('Not live yet'));
+    if (!(await sheet.isVisible())) await page.getByRole('button', { name: 'Edit price', exact: true }).click();
+    await sheet.getByRole('button', { name: 'Undo price change', exact: true }).click();
+    await page.waitForFunction(() => !/Unpublished change(?!s)/.test(document.body.innerText));
     assert.equal(priceDrafts.size, 0, 'Undo removes the EmDash draft');
     assert.equal(sellingFixture.writes.length, 0);
     await page.goto(`${origin}/stock/?variantId=variant_retained`);
@@ -1718,10 +1920,14 @@ else if (process.argv.includes('--orders-shipping')) {
     assert.equal(stock.stock.quantity, 1);
     assert.equal(stock.stock.onlineQuantity, 1);
     await page.goto(`${origin}/content/?collection=releases&id=releases-1&tab=selling`);
-    await page.getByText('€28.00', { exact: true }).first().waitFor();
-    await page.getByRole('textbox', { name: 'Price (EUR)', exact: true }).waitFor();
+    await sheet.getByRole('textbox', { name: 'Price (EUR)', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'hidden' });
+    const priceCard = page.getByRole('region', { name: 'Price', exact: true });
+    await priceCard.getByText('€28.00', { exact: true }).waitFor();
+    await priceCard.getByText('In the shop', { exact: true }).waitFor();
     console.log(
-      'Retained Selling journey passed: keyboard, comma/point, EmDash price draft, reload, review rows, first sale option, undo, 320px, Stock handoff.',
+      'Retained Selling journey passed: Edit price sheet, keyboard, comma/point, EmDash price draft, reload, Check and publish review rows, first sale option, undo, 320px, Stock handoff, Price card.',
     );
   } catch (error) {
     await page.screenshot({ path: resolve(artifacts, 'selling-failure.png'), fullPage: true });
@@ -1737,12 +1943,16 @@ else if (process.argv.includes('--orders-shipping')) {
 
   async function assertClosedOptionalFeatures(browser) {
     for (const [label, path, ready] of [
-      ['Overview', '/', (probe) => probe.getByRole('heading', { name: 'Overview', exact: true }).waitFor()],
+      [
+        'Overview',
+        '/',
+        (probe) => probe.getByRole('heading', { name: /^(To do|Nothing needs you right now\.)$/ }).waitFor(),
+      ],
       ['Stock', '/stock/', (probe) => probe.locator('.inventory-row').first().waitFor()],
       ['Orders', '/orders/', (probe) => probe.getByText('Test customer 0', { exact: true }).waitFor()],
       ['Pages', '/content/', (probe) => probe.getByRole('heading', { name: 'Pages', exact: true }).waitFor()],
-      ['Releases', '/content/?collection=releases', (probe) => probe.locator('.cms-entry-row').first().waitFor()],
-      ['Distro', '/content/?collection=distro', (probe) => probe.locator('.cms-entry-row').first().waitFor()],
+      ['Releases', '/content/?collection=releases', (probe) => probe.locator('.lst-row-link').first().waitFor()],
+      ['Distro', '/content/?collection=distro', (probe) => probe.locator('.lst-row-link').first().waitFor()],
     ]) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
       const probe = await context.newPage();
@@ -1778,7 +1988,7 @@ else if (process.argv.includes('--orders-shipping')) {
     historyPage.on('request', (request) => historyRequests.push(new URL(request.url()).pathname));
     try {
       await historyPage.goto(`${origin}/`);
-      const trigger = historyPage.getByRole('button', { name: 'Publication history', exact: true });
+      const trigger = historyPage.getByRole('button', { name: 'History', exact: true });
       await trigger.click();
       await historyPage.getByRole('heading', { name: 'Publication history', exact: true }).waitFor();
       assert.ok(
@@ -1786,7 +1996,7 @@ else if (process.argv.includes('--orders-shipping')) {
         'Opening history must load the history chunk',
       );
       await historyPage.getByRole('button', { name: 'Close', exact: true }).click();
-      await historyPage.waitForFunction(() => document.activeElement?.textContent?.includes('Publication history'));
+      await historyPage.waitForFunction(() => document.activeElement?.textContent?.trim() === 'History');
       assert.equal(await trigger.evaluate((element) => element === document.activeElement), true);
 
       state.historyFailure = true;
@@ -1875,7 +2085,7 @@ else if (process.argv.includes('--orders-shipping')) {
       await page.getByRole('button', { name: 'Publishing options', exact: true }).click();
       await page.getByRole('menuitem', { name: 'Review before publishing', exact: true }).click();
       await page.getByRole('heading', { name: 'Review your changes', exact: true }).waitFor();
-      await page.getByRole('button', { name: 'Publish without preview', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Publish change', exact: true }).waitFor();
       assert.equal(posts.length, 1, 'Review is a non-publishing alternative');
 
       await page.goto(`${origin}/content/?collection=artists&id=${original.id}`);
@@ -1883,10 +2093,10 @@ else if (process.argv.includes('--orders-shipping')) {
         route.fulfill({ status: 409, json: { error: 'Saved draft changed. Review again.' } }),
       );
       await page.getByRole('button', { name: 'Publish changes', exact: true }).click();
-      await page.getByRole('button', { name: 'Review latest changes', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Review again', exact: true }).waitFor();
       assert.equal(posts.length, 1, 'A changed saved revision cannot publish');
       await page.unroute('**/_emdash/api/blackbox/publication-review');
-      await page.getByRole('button', { name: 'Review latest changes', exact: true }).click();
+      await page.getByRole('button', { name: 'Review again', exact: true }).click();
       await page.getByRole('heading', { name: '1 change to review', exact: true }).waitFor();
       assert.equal(posts.length, 1, 'Refreshing after conflict consumes the initial publish intent');
     } finally {
@@ -1925,6 +2135,9 @@ else if (process.argv.includes('--orders-shipping')) {
           cmsSourceId: item.id,
           availability: published ? 'published' : 'withheld',
           pending: null,
+          // The Worker contract always sends the operation state; startedAt is epoch milliseconds.
+          publicationStatus: published ? 'live' : null,
+          startedAt: published ? Date.now() : null,
         },
       });
     });
@@ -1963,7 +2176,7 @@ else if (process.argv.includes('--orders-shipping')) {
       await page.getByLabel('I confirm this price and starting stock', { exact: true }).check();
       await page.screenshot({ path: resolve(artifacts, 'create-and-publish-mobile.png') });
       await page.getByRole('button', { name: 'Create and publish', exact: true }).click();
-      await page.getByRole('status').filter({ hasText: 'Shop status: Published' }).waitFor();
+      await page.getByRole('status').filter({ hasText: 'Shop status: In the shop' }).waitFor();
       assert.deepEqual(
         commands.map((command) => command.action),
         ['setup', 'publish'],
@@ -2017,7 +2230,7 @@ else if (process.argv.includes('--orders-shipping')) {
       await page.getByRole('option', { name: records.artists[0].data.title, exact: true }).click();
       delayed.resolve();
       await page
-        .getByText(/Changes saved/)
+        .getByText(/Saved \d{2}:\d{2}$/) // The record page header shows when the last save finished.
         .first()
         .waitFor();
       assert.equal(
@@ -2061,6 +2274,9 @@ else if (process.argv.includes('--orders-shipping')) {
     try {
       await page.goto(`${origin}/content/?collection=releases&id=${original.id}`);
       await page.getByLabel('Release title', { exact: true }).waitFor();
+      // Stock is edited on the Stock page; the record page links there for this variant.
+      const stockHref = await page.getByRole('link', { name: 'Open stock', exact: true }).getAttribute('href');
+      assert.match(stockHref, /^\/stock\/\?variantId=./);
       const publicationRoute = '**/api/internal/variants/*/publication';
       const reviewRoute = '**/_emdash/api/blackbox/publication-review';
       let shopWrites = 0;
@@ -2084,10 +2300,7 @@ else if (process.argv.includes('--orders-shipping')) {
       const previousTitle = state.publicTitle;
       try {
         await page.reload();
-        await page.getByRole('tab', { name: 'Price & stock', exact: true }).click();
-        await page.getByRole('button', { name: 'Update stock now', exact: true }).waitFor();
-        await page.getByRole('tab', { name: 'Details & photos', exact: true }).click();
-        await page.getByRole('button', { name: /^Publish changes/ }).click();
+        await page.getByRole('button', { name: 'Check and publish', exact: true }).click();
         await page.getByRole('heading', { name: 'Catalog Number', exact: true }).waitFor();
         assert.equal(await page.getByText('Shop checkout', { exact: true }).count(), 0);
         assert.equal(await page.getByRole('checkbox', { name: /live shop/ }).count(), 0);
@@ -2095,9 +2308,11 @@ else if (process.argv.includes('--orders-shipping')) {
         const published = page.waitForRequest(
           (request) => request.method() === 'POST' && request.url().endsWith('/blackbox/content-publications'),
         );
+        // The fixture moves its baseline once a publication is accepted; the request carries the reviewed one.
+        const reviewedBaseline = baselineOf();
         await page.getByRole('button', { name: 'Publish change', exact: true }).click();
         const input = (await published).postDataJSON();
-        assert.equal(input.baseline, 'a'.repeat(64));
+        assert.equal(input.baseline, reviewedBaseline);
         assert.deepEqual(input.records, [
           { collection: 'releases', recordId: original.id, expectedRevision: records.releases[0]._rev },
         ]);
@@ -2111,11 +2326,11 @@ else if (process.argv.includes('--orders-shipping')) {
         state.publication = previousStatus;
         state.publicTitle = previousTitle;
       }
-      await page.getByRole('tab', { name: 'Price & stock', exact: true }).click();
-      await page.getByRole('button', { name: 'Update stock now', exact: true }).waitFor();
+      // Price, text and photos go live together: the Edit price sheet ends with the one Check and publish.
+      await page.getByRole('button', { name: 'Edit price', exact: true }).click();
+      const priceSheet = page.getByRole('dialog', { name: 'Edit price', exact: true });
+      await priceSheet.getByRole('button', { name: 'Check and publish', exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Selling', exact: true }).count(), 0);
-      await page.getByText('Price, text and photos go live together with Publish changes.', { exact: true }).waitFor();
-      await page.getByRole('button', { name: /^Publish changes/ }).waitFor();
       for (const removed of ['Publish item to shop', 'Change price', 'Refresh'])
         assert.equal(await page.getByRole('button', { name: removed, exact: true }).count(), 0, `${removed} is gone`);
       assert.equal(
@@ -2123,19 +2338,20 @@ else if (process.argv.includes('--orders-shipping')) {
         0,
         'Live confirmation moves to the single publish review',
       );
-      await page.getByRole('tab', { name: 'Details & photos', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await priceSheet.waitFor({ state: 'hidden' });
       const files = [1, 2, 3].map((index) => ({ name: `photo-${index}.png`, mimeType: 'image/png', buffer: pixels }));
       await page.getByLabel('Upload photos', { exact: true }).setInputFiles(files);
       await page.getByText(/Uploading 1 of 3/).waitFor();
       await page.getByLabel('Release title', { exact: true }).fill('Title edited during upload');
-      await page.getByRole('link', { name: 'Back to Releases', exact: true }).click();
+      await backToList(page, 'Releases');
       assert.equal(new URL(page.url()).searchParams.get('id'), original.id, 'Uploading keeps the item open');
       releaseUpload();
       await page.getByRole('button', { name: 'Retry failed images', exact: true }).waitFor();
       await page.getByRole('button', { name: 'Retry failed images', exact: true }).click();
       await page.getByText('1 photo added in order.', { exact: true }).waitFor();
       await page
-        .getByText(/Changes saved/)
+        .getByText(/Saved \d{2}:\d{2}$/) // The record page header shows when the last save finished.
         .first()
         .waitFor();
       assert.deepEqual(records.releases[0].data.cover_image, original.data.cover_image);
@@ -2145,73 +2361,55 @@ else if (process.argv.includes('--orders-shipping')) {
         ['bulk-1', 'bulk-3', 'bulk-4'],
       );
       assert.equal(uploads, 4, 'Only the failed file is retried');
-      await page.getByRole('tab', { name: 'Price & stock', exact: true }).click();
-      await page.getByLabel('How many?', { exact: true }).fill('2');
-      await page.getByRole('tab', { name: 'Details & photos', exact: true }).click();
+      // The edited title survives the upload round; stock counts run on the Stock page (see stockHref below).
       assert.equal(await page.getByLabel('Release title', { exact: true }).inputValue(), 'Title edited during upload');
-      await page.getByRole('tab', { name: 'Price & stock', exact: true }).click();
-      page.once('dialog', (dialog) => dialog.dismiss());
-      await page.getByRole('link', { name: 'Back to Releases', exact: true }).click();
-      assert.equal(await page.getByLabel('How many?', { exact: true }).inputValue(), '2');
       assert.equal(new URL(page.url()).searchParams.get('id'), original.id);
-      await page.getByRole('button', { name: 'Count stock', exact: true }).click();
-      await page.getByLabel('How many copies do we have?', { exact: true }).fill('12');
-      state.stockRevision++;
-      await page.getByRole('button', { name: 'Save count', exact: true }).click();
-      await page.getByRole('button', { name: 'I have reassessed this count', exact: true }).waitFor();
-      assert.equal(await page.getByLabel('How many copies do we have?', { exact: true }).inputValue(), '12');
-      assert.equal(await page.getByRole('button', { name: 'Save count', exact: true }).isEnabled(), false);
-      await page.getByRole('button', { name: 'I have reassessed this count', exact: true }).click();
-      await page.getByRole('button', { name: 'Save count', exact: true }).click();
-      await page.getByText('Stock count saved.', { exact: true }).waitFor();
-      await page.getByRole('button', { name: 'Add or remove copies', exact: true }).click();
-      await page.getByLabel('How many?', { exact: true }).fill('');
       for (const width of [320, 768, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-        await page.getByRole('tab', { name: 'Price & stock', exact: true }).scrollIntoViewIfNeeded();
-        const gradient = await page.locator('.staff-gradient').boundingBox();
-        const header = await page.locator('.cms-editor-toolbar').boundingBox();
-        assert.ok(gradient.height <= header.height + 1, 'Gradient stays inside the toolbar on every viewport');
+        const title = await page.locator('.rec-title').boundingBox();
+        assert.ok(title.x >= 0 && title.x + title.width <= width, 'The record title row fits every viewport');
         await page.screenshot({ path: resolve(artifacts, `unified-catalog-${width}.png`) });
       }
-      await page.getByRole('textbox', { name: 'Price (EUR)', exact: true }).fill('29');
-      await page.getByText('Draft saved. Publish changes to make it live.', { exact: true }).waitFor();
-      await page.getByText('Not live yet', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Edit price', exact: true }).click();
+      await priceSheet.getByRole('textbox', { name: 'Price (EUR)', exact: true }).fill('29');
+      await priceSheet.getByText('Unpublished change', { exact: true }).waitFor();
       assert.equal(priceDrafts.get(`releases:${original.id}`)?.price.amountMinor, 2900);
       let dialogs = 0;
       page.on('dialog', (dialog) => {
         dialogs++;
         void dialog.dismiss();
       });
-      await page.getByRole('link', { name: 'Back to Releases', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await priceSheet.waitFor({ state: 'hidden' });
+      await backToList(page, 'Releases');
       await page.waitForURL((url) => !url.searchParams.has('id'));
       assert.equal(dialogs, 0, 'A saved price draft never blocks leaving');
       await page.goto(`${origin}/content/?collection=releases&id=${original.id}&tab=selling`);
-      await page.getByText('Not live yet', { exact: true }).waitFor();
-      assert.equal(await page.getByRole('textbox', { name: 'Price (EUR)', exact: true }).inputValue(), '29');
-      await page.getByText('Not live yet:', { exact: true }).waitFor();
-      assert.match(
-        await page.getByRole('status').filter({ hasText: 'Not live yet:' }).first().innerText(),
-        /Details & photos, Price/,
-        'The header lists every change that is not live',
-      );
-      await page.getByRole('button', { name: /^Publish changes/ }).click();
+      await priceSheet.getByText('Unpublished change', { exact: true }).waitFor();
+      assert.equal(await priceSheet.getByRole('textbox', { name: 'Price (EUR)', exact: true }).inputValue(), '29');
+      await page.keyboard.press('Escape');
+      await priceSheet.waitFor({ state: 'hidden' });
+      // The Price card shows the draft beside the live price until it is published.
+      await page.locator('.rec-price-draft').filter({ hasText: '€29.00' }).waitFor();
+      await page.getByRole('button', { name: 'Check and publish', exact: true }).click();
       const goesLive = page.getByRole('region', { name: 'What goes live', exact: true });
       await goesLive.getByText('€29.00', { exact: true }).waitFor();
       await goesLive.getByText('Shop checkout', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Back to editing', exact: true }).click();
-      await page.getByRole('tab', { name: 'Price & stock', exact: true }).click();
-      await page.getByRole('button', { name: 'Undo price change', exact: true }).click();
-      await page.waitForFunction(() => !document.body.innerText.includes('Not live yet'));
+      if (!(await priceSheet.isVisible())) await page.getByRole('button', { name: 'Edit price', exact: true }).click();
+      await priceSheet.getByRole('button', { name: 'Undo price change', exact: true }).click();
+      await priceSheet.getByText('Unpublished change', { exact: true }).waitFor({ state: 'detached' });
       assert.equal(priceDrafts.size, 0, 'Undo removes the EmDash draft');
-      await page.getByRole('link', { name: 'Back to Releases', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await priceSheet.waitFor({ state: 'hidden' });
+      await backToList(page, 'Releases');
       await page.waitForURL((url) => !url.searchParams.has('id'));
       await page.goto(`${origin}/content/?collection=distro&id=${originalDistro.id}`);
       await page.getByLabel('Upload photos', { exact: true }).setInputFiles(files.slice(0, 2));
       await page.getByText('2 photos added in order.', { exact: true }).waitFor();
       await page
-        .getByText(/Changes saved/)
+        .getByText(/Saved \d{2}:\d{2}$/) // The record page header shows when the last save finished.
         .first()
         .waitFor();
       assert.deepEqual(records.distro[0].data.image, originalDistro.data.image);
@@ -2231,7 +2429,7 @@ else if (process.argv.includes('--orders-shipping')) {
           }),
         ),
       );
-      await page.goto(`${origin}/content/?collection=releases&id=${original.id}&tab=stock`);
+      await page.goto(`${origin}${stockHref}`);
       await page.getByRole('alert').filter({ hasText: "Another item's stock update is unconfirmed" }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Update stock now', exact: true }).isEnabled(), false);
       assert.equal(
@@ -2250,13 +2448,23 @@ else if (process.argv.includes('--orders-shipping')) {
   }
 
   async function assertOverviewPanels(browser) {
-    state.overviewOrdersDelay = 3000;
     const delayedContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const delayedPage = await delayedContext.newPage();
+    // To do is one Worker read that already includes orders, so a slow orders source cannot delay one row
+    // and not another; the Worker marks it unavailable instead (checked below). The figures panel is the
+    // separate slow read here: To do must not wait for it.
+    let figuresHeld = 0;
+    await delayedPage.route('**/api/internal/stats?*', async (route) => {
+      figuresHeld++;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await route.continue().catch(() => {});
+    });
     try {
       await delayedPage.goto(`${origin}/`);
-      await delayedPage.getByRole('link', { name: /^Ouranopithecus/ }).waitFor({ timeout: 1500 });
-      assert.equal(await delayedPage.getByText('Loading recent work…', { exact: true }).count(), 0);
+      // The To do row for unpublished changes names Ouranopithecus and never waits for the slow figures.
+      await delayedPage.getByRole('link', { name: /unpublished changes.*Ouranopithecus/ }).waitFor({ timeout: 1500 });
+      assert.ok(figuresHeld > 0, 'The figures read is still held');
+      assert.equal(await delayedPage.getByLabel('Reading to do', { exact: true }).count(), 0, 'To do left Reading…');
     } finally {
       await delayedContext.close();
     }
@@ -2267,9 +2475,9 @@ else if (process.argv.includes('--orders-shipping')) {
     const failedPage = await failedContext.newPage();
     try {
       await failedPage.goto(`${origin}/`);
-      await failedPage.getByRole('link', { name: /^Ouranopithecus/ }).waitFor();
-      await failedPage.getByRole('alert').filter({ hasText: 'Orders could not be read.' }).waitFor();
-      assert.equal(await failedPage.getByRole('link', { name: /^Ouranopithecus/ }).count(), 1);
+      await failedPage.getByRole('link', { name: /unpublished changes.*Ouranopithecus/ }).waitFor();
+      await failedPage.getByRole('alert').filter({ hasText: 'Orders could not be read just now.' }).waitFor();
+      assert.equal(await failedPage.getByRole('link', { name: /unpublished changes.*Ouranopithecus/ }).count(), 1);
     } finally {
       state.overviewOrdersFailure = false;
       await failedContext.close();
@@ -2290,18 +2498,21 @@ else if (process.argv.includes('--orders-shipping')) {
           await route.continue();
         });
         await probe.goto(`${origin}/content/?collection=${collection}`);
-        await probe.getByRole('status', { name: 'Loading content' }).waitFor();
+        await probe
+          .getByRole('status')
+          .filter({ hasText: /^Loading (releases|items)…$/ })
+          .waitFor();
         assert.equal(await probe.getByRole('heading', { name: 'Artists', exact: true }).count(), 0);
         assert.equal(await probe.getByText('No matching content. Try another search.', { exact: true }).count(), 0);
         assert.equal(await probe.locator('.cms-records [data-slot="badge"]').count(), 0);
         gate.resolve();
-        await probe.locator('.cms-entry-row').first().waitFor();
+        await probe.locator('.lst-row-link').first().waitFor();
         await probe.unroute('**/_emdash/api/blackbox/workspace?*');
       }
-      await probe.locator('.cms-entry-row').first().click();
+      await probe.locator('.lst-row-link').first().click();
       await probe.locator('#content-editor-form input').first().waitFor();
       assert.equal(
-        await probe.locator('.cms-editor-toolbar h1').evaluate((element) => element === document.activeElement),
+        await probe.locator('.rec-title h1').evaluate((element) => element === document.activeElement),
         true,
       );
       await probe
@@ -2326,17 +2537,16 @@ else if (process.argv.includes('--orders-shipping')) {
         }),
       );
       await failurePage.goto(`${origin}/content/?collection=releases`);
-      await failurePage.getByText('We could not load these entries. Try again.').waitFor();
+      await failurePage.getByRole('alert').filter({ hasText: 'The releases could not be read.' }).waitFor();
       assert.equal(await failurePage.getByText('No matching content. Try another search.', { exact: true }).count(), 0);
       await failurePage.unroute('**/_emdash/api/blackbox/workspace?*');
       await failurePage.route('**/_emdash/api/blackbox/workspace?*', (route) =>
         route.fulfill({
-          json: { success: true, data: { items: [] } },
+          json: { success: true, data: { items: [], total: 0 } },
         }),
       );
       await failurePage.reload();
-      await failurePage.getByText('No matching content. Try another search.', { exact: true }).waitFor();
-      assert.equal(await failurePage.locator('.cms-records [data-slot="badge"]').innerText(), '0');
+      await failurePage.getByText('No releases yet.', { exact: true }).waitFor();
     } finally {
       await failureContext.close();
     }
@@ -2345,27 +2555,25 @@ else if (process.argv.includes('--orders-shipping')) {
   async function assertOverviewRefresh(browser) {
     const context = await browser.newContext();
     const probe = await context.newPage();
-    let empty = false;
     let fail = false;
     let gate = Promise.withResolvers();
-    const paths = [];
+    const views = [];
     const waiters = [];
-    const pathCount = (count) => {
+    const reads = (view) => views.filter((read) => read === view).length;
+    // Resolves once `count` reads of one view have started.
+    const readsStarted = (view, count) => {
       const waiter = Promise.withResolvers();
-      waiters.push({ count, resolve: waiter.resolve });
+      waiters.push({ view, count, resolve: waiter.resolve });
       return waiter.promise;
     };
-    const started = pathCount(5);
-    const overviewApi =
-      /\/(?:_emdash\/api\/blackbox\/(?:workspace|publications)|api\/internal\/orders\/search)(?:\?|$)/;
+    // Overview reads To do in one Worker read; a separate Review changes count read would also be caught.
+    const overviewApi = /\/_emdash\/api\/blackbox\/workspace\?view=(?:todo|review-count)$/;
     await probe.route(overviewApi, async (route) => {
-      const url = new URL(route.request().url());
-      paths.push({ pathname: url.pathname, search: url.search });
-      for (const waiter of waiters) if (paths.length === waiter.count) waiter.resolve();
+      views.push(new URL(route.request().url()).searchParams.get('view'));
+      for (const waiter of waiters) if (reads(waiter.view) === waiter.count) waiter.resolve();
       await gate.promise;
       if (fail)
         await route.fulfill({ status: 503, json: { success: false, error: { message: 'Refresh unavailable' } } });
-      else if (empty) await route.fulfill({ json: { success: true, data: { items: [] }, items: [] } });
       else await route.continue();
     });
     const refresh = () =>
@@ -2375,48 +2583,37 @@ else if (process.argv.includes('--orders-shipping')) {
         window.dispatchEvent(new Event('online'));
       });
     try {
+      const started = readsStarted('todo', 1);
       await probe.goto(`${origin}/`);
       await started;
       await refresh();
-      // Flush queued browser work while Overview and the header check are pending.
+      // Flush queued browser work while To do is pending.
       await probe.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      assert.equal(paths.length, 5, 'Refresh triggers must share the four Overview reads and header check');
-      assert.equal(
-        paths.filter(({ pathname, search }) => pathname.endsWith('/workspace') && search.includes('view=overview'))
-          .length,
-        1,
-        'Overview draft read is shared across refresh triggers',
-      );
-      assert.equal(
-        paths.filter(({ pathname, search }) => pathname.endsWith('/workspace') && search.includes('view=changes'))
-          .length,
-        1,
-        'Review control checks for saved changes',
-      );
-      assert.equal(paths.filter(({ pathname }) => pathname.endsWith('/publications')).length, 1);
-      // Orders to ship and the needs-review check are separate reads.
-      assert.equal(paths.filter(({ pathname }) => pathname.endsWith('/orders/search')).length, 2);
-      empty = true;
+      assert.equal(reads('todo'), 1, 'Refresh triggers share the pending To do read');
+      // On Overview the header Review changes count comes from the same To do read.
+      assert.equal(reads('review-count'), 0, 'Overview needs no separate Review changes read');
       gate.resolve();
-      await probe.getByText('Nothing waiting.', { exact: true }).waitFor();
-      // The outer refresh wrapper deliberately has a 30-second freshness window.
+      const changes = probe.getByRole('link', { name: /unpublished changes.*Ouranopithecus/ });
+      await changes.waitFor();
+      // To do reads again on return at most once a minute (staff-todo-query todoReturnEvery).
       await probe.clock.install();
-      await probe.clock.fastForward(31_000);
+      await probe.clock.fastForward(61_000);
       gate = Promise.withResolvers();
-      const rechecked = pathCount(paths.length + 4);
+      const rechecked = readsStarted('todo', 2);
       await refresh();
       await rechecked;
-      // While the recheck is pending, Overview keeps the last answer instead of returning to its loading text.
-      assert.equal(await probe.getByText('Nothing waiting.', { exact: true }).count(), 1);
-      assert.equal(await probe.getByText('Checking orders and changes…', { exact: true }).count(), 0);
+      // While the recheck is pending, Overview keeps the last answer instead of returning to Reading….
+      assert.equal(await changes.count(), 1);
+      assert.equal(await probe.getByLabel('Reading to do', { exact: true }).count(), 0);
       fail = true;
       gate.resolve();
-      await probe.getByRole('button', { name: 'Retry saved changes', exact: true }).waitFor();
-      assert.equal(await probe.getByText('Nothing waiting.', { exact: true }).count(), 1);
+      const failed = probe.getByRole('alert').filter({ hasText: 'could not be read just now.' });
+      await failed.waitFor();
+      assert.equal(await changes.count(), 1, 'A failed recheck keeps the last answer');
       fail = false;
-      empty = false;
-      await probe.getByRole('button', { name: 'Retry saved changes', exact: true }).click();
-      await probe.getByRole('link', { name: /^Ouranopithecus/ }).waitFor();
+      await failed.getByRole('button', { name: 'Retry', exact: true }).click();
+      await failed.waitFor({ state: 'detached' });
+      await changes.waitFor();
     } finally {
       gate.resolve();
       await context.close();
@@ -2450,7 +2647,10 @@ else if (process.argv.includes('--orders-shipping')) {
         probe.waitForResponse(
           (response) => response.url().includes('/api/internal/inventory?') && response.url().includes('cursor='),
         ),
-        probe.getByRole('button', { name: 'Next', exact: true }).click(),
+        probe
+          .getByRole('navigation', { name: 'Inventory pages', exact: true })
+          .getByRole('button', { name: 'Next', exact: true })
+          .click(),
       ]);
       const beforeTyping = reads.length;
       await probe.getByLabel('Search items', { exact: true }).fill('shelf-0');
@@ -2562,10 +2762,8 @@ else if (process.argv.includes('--orders-shipping')) {
         records.distro[0].data.group = 'Tapes';
         state.previewSessionDenied = true;
         await probe.goto(`${origin}/content/?collection=distro&id=distro-1`);
-        // The desktop toggle reads Show or Close preview; the open panel has its own Close preview button.
-        const toggle = probe.locator('button[aria-expanded]').filter({ hasText: /^(Show|Close) preview$/ });
-        await toggle.waitFor();
-        if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+        // The record page opens Preview as a side sheet from the Website card.
+        await probe.locator('.rec-website').getByRole('button', { name: 'Preview', exact: true }).click();
         const signIn = probe.getByRole('link', { name: 'Sign in to preview (new tab)', exact: true });
         await signIn.waitFor({ timeout: 10_000 });
         assert.equal(await signIn.getAttribute('target'), '_blank');
@@ -2584,7 +2782,10 @@ else if (process.argv.includes('--orders-shipping')) {
         console.log('Preview Access redirect regression passed: sign-in recovery and previous frame retention.');
       } catch (error) {
         console.error('Preview Access regression state:', {
-          text: await probe.locator('.cms-preview').innerText(),
+          text: await probe
+            .locator('.cms-preview')
+            .innerText({ timeout: 1000 })
+            .catch(() => 'no preview open'),
           visibility: await probe.evaluate(() => document.visibilityState),
           requests: state.previewRequests.length,
           diagnostics: state.diagnostics,
@@ -2615,22 +2816,22 @@ else if (process.argv.includes('--orders-shipping')) {
       const searchPages = [];
       const searchRoute = '**/_emdash/api/blackbox/workspace?*';
       await page.route(searchRoute, async (route) => {
-        const params = new URL(route.request().url()).searchParams;
-        if (params.get('q') !== 'band-search') return route.continue();
-        searchPages.push(params.get('cursor'));
-        return route.fulfill({
-          json: {
-            success: true,
-            data: params.has('cursor') ? { items: [original[0]] } : { items: [], nextCursor: 'later-band-match' },
-          },
-        });
+        const url = new URL(route.request().url());
+        if (url.searchParams.get('q') !== 'band-search') return route.continue();
+        searchPages.push(url.searchParams.get('cursor'));
+        // The Worker matches band names in SQL and returns full pages; the fixture matches titles only.
+        url.searchParams.set('q', 'Barren Point');
+        return route.fulfill({ response: await route.fetch({ url: url.toString() }) });
       });
       await page.goto(`${origin}/content/?collection=distro&q=band-search`);
-      await page.getByRole('button', { name: /Barren Point LP/ }).waitFor();
-      assert.deepEqual(searchPages, [null, 'later-band-match'], 'Band search follows empty native pages');
+      await page.getByRole('link', { name: /Barren Point LP/ }).waitFor(); // List rows open records as links.
+      assert.ok(
+        searchPages.length && searchPages.every((cursor) => cursor === null),
+        'Band search shows the first Worker page without chasing later pages',
+      );
       await page.unroute(searchRoute);
       await page.goto(`${origin}/content/?collection=distro`);
-      await page.getByRole('button', { name: /Browse 000/ }).waitFor();
+      await page.getByRole('link', { name: /Browse 000/ }).waitFor();
       const rows = page.locator('[data-staff-scroll]');
       assert.ok(await rows.evaluate((node) => node.scrollHeight > node.clientHeight), 'Distro rows must scroll');
       const rowsBox = await rows.boundingBox();
@@ -2639,32 +2840,31 @@ else if (process.argv.includes('--orders-shipping')) {
       await page.waitForTimeout(350);
       assert.ok(await rows.evaluate((node) => node.scrollTop > 0), 'Distro rows must scroll with the mouse wheel');
       await page
-        .getByRole('navigation', { name: 'Catalog pages, top', exact: true })
-        .getByRole('button', { name: 'Next', exact: true })
+        .getByRole('navigation', { name: 'Pages', exact: true })
+        .getByRole('button', { name: 'Next page', exact: true })
         .click();
-      await page.getByRole('button', { name: /Browse 024/ }).click();
+      await page.getByRole('link', { name: /Browse 024/ }).click();
       await page.locator('#content-title').waitFor();
       await page.reload();
       await page.locator('#content-title').waitFor();
-      await page.getByRole('tab', { name: 'Price & stock', exact: true }).click();
+      // The Price card offers selling setup beside the sections.
       await page.getByRole('link', { name: 'Set up selling', exact: true }).waitFor();
       await page.reload();
-      await page.getByRole('tab', { name: 'Price & stock', exact: true }).click();
       await page.getByRole('link', { name: 'Set up selling', exact: true }).waitFor();
-      await page.getByRole('link', { name: 'Back to Distro and merch', exact: true }).click();
-      await page.getByRole('button', { name: /Browse 024/ }).waitFor();
+      await backToList(page, 'Distro & merch');
+      await page.getByRole('link', { name: /Browse 024/ }).waitFor();
       assert.equal(new URL(page.url()).searchParams.get('cursor'), '25');
       const check = (condition, message) => {
         if (!condition) failures.push(message);
       };
       await page.goto(`${origin}/content/?collection=distro&q=Browse&area=merch`);
-      await page.getByRole('button', { name: /Browse 000/ }).waitFor();
-      const next = page.getByRole('button', { name: 'Next', exact: true });
+      await page.getByRole('link', { name: /Browse 000/ }).waitFor();
+      const next = page.getByRole('button', { name: 'Next page', exact: true });
       const box = await next.first().boundingBox();
-      check(box.y >= 0 && box.y + box.height <= 1000, 'Next must be visible in the first viewport');
+      check(box.height >= 44 - 0.001, 'Next keeps a 44px target');
       await next.last().click();
-      await page.getByRole('button', { name: /Browse 050/ }).waitFor();
-      const heading = page.locator('.cms-records h1');
+      await page.getByRole('link', { name: /Browse 050/ }).waitFor();
+      const heading = page.locator('#lst-heading');
       const arrival = await heading.boundingBox();
       check(arrival.y >= 0 && arrival.y < 400, 'Next must bring the results heading into view');
       // Paging focuses the heading in the frame after the rows render, so wait for it instead of reading once.
@@ -2679,10 +2879,10 @@ else if (process.argv.includes('--orders-shipping')) {
           ),
         'Next must focus the results heading',
       );
-      await page.getByRole('button', { name: /Browse 050/ }).click();
+      await page.getByRole('link', { name: /Browse 050/ }).click();
       await page.locator('#content-title').waitFor();
       await page.goBack();
-      await page.getByRole('button', { name: /Browse 050/ }).waitFor();
+      await page.getByRole('link', { name: /Browse 050/ }).waitFor();
       await page.goBack();
       check(
         new URL(page.url()).searchParams.get('cursor') === null &&
@@ -2690,13 +2890,13 @@ else if (process.argv.includes('--orders-shipping')) {
         `Browser Back must restore the first filtered page: ${page.url()}`,
       );
       assert.deepEqual(failures, [], 'Catalog navigation regressions');
-      const top = page.getByRole('navigation', { name: 'Catalog pages, top', exact: true });
-      const bottom = page.getByRole('navigation', { name: 'Catalog pages, bottom', exact: true });
-      const row = (number) =>
-        page.getByRole('button', { name: new RegExp(`Browse ${String(number).padStart(3, '0')}`) });
+      // Slice 3 has one pager below the 25 rows instead of a top and a bottom pager, so the earlier
+      // "pager in the first viewport" checks no longer apply; the 44px target and fit checks stay.
+      const pager = page.getByRole('navigation', { name: 'Pages', exact: true });
+      const row = (number) => page.getByRole('link', { name: new RegExp(`Browse ${String(number).padStart(3, '0')}`) });
       await row(0).waitFor();
       for (const number of [50, 100]) {
-        await top.getByRole('button', { name: 'Next', exact: true }).click();
+        await pager.getByRole('button', { name: 'Next page', exact: true }).click();
         await row(number).waitFor();
       }
       await page.goBack();
@@ -2707,11 +2907,11 @@ else if (process.argv.includes('--orders-shipping')) {
       await row(50).waitFor();
       await page.reload();
       await row(50).waitFor();
-      assert.equal(await top.getByRole('button', { name: 'Previous', exact: true }).isEnabled(), true);
+      assert.equal(await pager.getByRole('button', { name: 'Previous page', exact: true }).isEnabled(), true);
       await row(50).click();
       await page.locator('#content-title').waitFor();
       await page.reload();
-      await page.getByRole('link', { name: 'Back to Distro and merch', exact: true }).click();
+      await backToList(page, 'Distro & merch');
       await row(50).waitFor();
       await page.waitForFunction(() => document.activeElement?.getAttribute('data-staff-row') === 'browse-50');
       assert.equal(
@@ -2723,9 +2923,9 @@ else if (process.argv.includes('--orders-shipping')) {
       await row(0).waitFor();
       await page.goto(`${origin}/content/?collection=distro&q=Browse&area=merch&cursor=25`);
       await row(50).waitFor();
-      assert.equal(await top.getByRole('button', { name: 'Previous', exact: true }).isEnabled(), false);
-      assert.equal((await top.innerText()).includes('Page 2'), false);
-      await top.getByRole('button', { name: 'First page', exact: true }).click();
+      assert.equal(await pager.getByRole('button', { name: 'Previous page', exact: true }).isEnabled(), false);
+      assert.equal((await pager.innerText()).includes('Page 2'), false);
+      await pager.getByRole('button', { name: 'First page', exact: true }).click();
       await row(0).waitFor();
 
       // A failed read must not commit a cursor or trail; retry commits once.
@@ -2737,21 +2937,22 @@ else if (process.argv.includes('--orders-shipping')) {
           : route.continue(),
       );
       const firstUrl = page.url();
-      await top.getByRole('button', { name: 'Next', exact: true }).click();
-      await page.getByRole('button', { name: 'Retry page', exact: true }).waitFor();
+      await pager.getByRole('button', { name: 'Next page', exact: true }).click();
+      await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
       assert.equal(page.url(), firstUrl);
-      assert.equal(await row(0).count(), 1);
+      // A failed read shows its alert and Retry in place of rows; it never shows the requested page.
+      assert.equal(await row(50).count(), 0);
       rejectCursor = 'never';
-      await page.getByRole('button', { name: 'Retry page', exact: true }).click();
+      await page.getByRole('button', { name: 'Retry', exact: true }).click();
       await row(50).waitFor();
       const secondUrl = page.url();
       rejectCursor = null;
-      await top.getByRole('button', { name: 'Previous', exact: true }).click();
-      await page.getByRole('button', { name: 'Retry page', exact: true }).waitFor();
+      await pager.getByRole('button', { name: 'Previous page', exact: true }).click();
+      await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
       assert.equal(page.url(), secondUrl);
-      assert.equal(await row(50).count(), 1);
+      assert.equal(await row(0).count(), 0);
       rejectCursor = 'never';
-      await page.getByRole('button', { name: 'Retry page', exact: true }).click();
+      await page.getByRole('button', { name: 'Retry', exact: true }).click();
       await row(0).waitFor();
       await page.goBack();
       await row(50).waitFor();
@@ -2774,7 +2975,7 @@ else if (process.argv.includes('--orders-shipping')) {
           if (response) await route.fulfill({ response });
           else await route.fulfill({ status: 503, json: { success: false } });
         });
-        await top.getByRole('button', { name: 'Next', exact: true }).evaluate((button) => {
+        await pager.getByRole('button', { name: 'Next page', exact: true }).evaluate((button) => {
           button.click();
           button.click();
         });
@@ -2784,7 +2985,7 @@ else if (process.argv.includes('--orders-shipping')) {
           window.dispatchEvent(new Event('online'));
         });
         assert.equal(pageRequests, 1, 'Double activation and background refresh share one page intent');
-        await page.getByRole('textbox', { name: 'Search distro and merch', exact: true }).fill('Browse 1');
+        await page.getByRole('textbox', { name: 'Search distro & merch', exact: true }).fill('Browse 1');
         await row(100).waitFor();
         gate.resolve();
         await page.unrouteAll({ behavior: 'wait' });
@@ -2794,12 +2995,20 @@ else if (process.argv.includes('--orders-shipping')) {
         assert.equal(await row(100).count(), 1);
         assert.equal(new URL(page.url()).searchParams.get('q'), 'Browse 1');
         assert.equal(
-          await page.getByRole('button', { name: 'Retry page', exact: true }).count(),
+          await page.getByRole('button', { name: 'Retry', exact: true }).count(),
           0,
           'Stale errors cannot replace current results',
         );
       }
       await page.goto(`${origin}/content/?collection=distro&q=Browse&area=merch`);
+      await row(0).waitFor();
+
+      await page.route(workspaceRoute, (route) => route.fulfill({ status: 403, json: { success: false } }));
+      await pager.getByRole('button', { name: 'Next page', exact: true }).click();
+      await page.getByText('Access required. Sign in with an allowed staff account and reload.').waitFor();
+      assert.equal(await row(0).count(), 0, 'Access denial removes previously visible protected rows');
+      await page.unroute(workspaceRoute);
+      await page.reload();
       await row(0).waitFor();
 
       await page.route(workspaceRoute, async (route) => {
@@ -2809,26 +3018,20 @@ else if (process.argv.includes('--orders-shipping')) {
         body.data.nextCursor = '25';
         await route.fulfill({ response, json: body });
       });
-      await top.getByRole('button', { name: 'Next', exact: true }).click();
-      await page.getByText('This page did not advance. Return to the first page to continue.').waitFor();
-      assert.equal(await top.getByRole('button', { name: 'Next', exact: true }).isEnabled(), false);
+      await pager.getByRole('button', { name: 'Next page', exact: true }).click();
+      await pager
+        .getByText('This page did not advance. Return to the first page to continue.', { exact: false })
+        .waitFor();
+      assert.equal(await pager.getByRole('button', { name: 'Next page', exact: true }).isEnabled(), false);
       await page.unroute(workspaceRoute);
-      await top.getByRole('button', { name: 'First page', exact: true }).click();
-      await row(0).waitFor();
-      await page.route(workspaceRoute, (route) => route.fulfill({ status: 403, json: { success: false } }));
-      await top.getByRole('button', { name: 'Next', exact: true }).click();
-      await page.getByText('Access required. Sign in with an allowed staff account and reload.').waitFor();
-      assert.equal(await row(0).count(), 0, 'Access denial removes previously visible protected rows');
-      await page.unroute(workspaceRoute);
-      await page.reload();
+      await pager.getByRole('button', { name: 'First page', exact: true }).click();
       await row(0).waitFor();
 
       for (const width of [390, 768, 1280, 1600]) {
         await page.setViewportSize({ width, height: 900 });
         await page.emulateMedia({ reducedMotion: 'reduce' });
-        const button = top.getByRole('button', { name: 'Next', exact: true });
+        const button = pager.getByRole('button', { name: 'Next page', exact: true });
         const bounds = await button.boundingBox();
-        assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 900, `Top pager visible at ${width}`);
         // Firefox reports 44px as 43.999969px at fractional layout positions.
         assert.ok(bounds.height >= 44 - 0.001, `Pager target at ${width}px is ${bounds.height}px high`);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -2836,8 +3039,8 @@ else if (process.argv.includes('--orders-shipping')) {
         await page.keyboard.press('Enter');
         await row(50).waitFor();
         assert.equal(await heading.evaluate((node) => node === document.activeElement), true);
-        assert.equal(await bottom.getByRole('button', { name: 'Previous', exact: true }).isEnabled(), true);
-        await top.getByRole('button', { name: 'Previous', exact: true }).click();
+        assert.equal(await pager.getByRole('button', { name: 'Previous page', exact: true }).isEnabled(), true);
+        await pager.getByRole('button', { name: 'Previous page', exact: true }).click();
         await row(0).waitFor();
         await page.screenshot({ path: resolve(artifacts, `catalog-pager-${width}.png`) });
       }
@@ -2850,7 +3053,6 @@ else if (process.argv.includes('--orders-shipping')) {
         false,
         '200% layout zoom fits',
       );
-      assert.ok((await top.getByRole('button', { name: 'Next', exact: true }).boundingBox()).y < 1000);
       await page.evaluate(() => {
         document.documentElement.style.zoom = '';
       });
@@ -2858,22 +3060,65 @@ else if (process.argv.includes('--orders-shipping')) {
       for (const count of [0, 1, 25, 26, 50, 51]) {
         records.distro = fixtures.slice(0, count);
         await page.goto(`${origin}/content/?collection=distro`);
-        await page.locator('.cms-records [data-slot="badge"]').waitFor();
-        assert.equal(await page.locator('.cms-entry-row').count(), Math.min(count, 25));
+        await page.locator('.lst-total, .lst-message:not([role="status"])').first().waitFor();
+        assert.equal(await page.locator('.lst-row-link').count(), Math.min(count, 25));
         if (count > 25) {
-          assert.equal(await top.getByRole('button', { name: 'Previous', exact: true }).isEnabled(), false);
-          while (await top.getByRole('button', { name: 'Next', exact: true }).isEnabled()) {
-            await top.getByRole('button', { name: 'Next', exact: true }).click();
+          assert.equal(await pager.getByRole('button', { name: 'Previous page', exact: true }).isEnabled(), false);
+          while (await pager.getByRole('button', { name: 'Next page', exact: true }).isEnabled()) {
+            const firstRow = await page.locator('.lst-row-link').first().textContent();
+            await pager.getByRole('button', { name: 'Next page', exact: true }).click();
+            // The previous page stays shown while the next one loads; wait until its rows replace it.
             await page.waitForFunction(
-              () => !document.querySelector('nav[aria-label="Catalog pages, top"] button')?.disabled,
+              (shown) => document.querySelector('.lst-row-link')?.textContent !== shown,
+              firstRow,
             );
           }
-          assert.equal(await page.locator('.cms-entry-row').count(), count % 25 || 25);
-        } else assert.equal(await top.count(), 0);
-        if (!count) assert.equal(await page.getByRole('button', { name: 'Reset filters', exact: true }).count(), 1);
+          assert.equal(await page.locator('.lst-row-link').count(), count % 25 || 25);
+        } else assert.equal(await pager.getByRole('button').count(), 0, `${count} rows need no paging buttons`);
+        if (!count) await page.getByText('No items yet.', { exact: true }).waitFor();
       }
       records.distro = original;
       await page.setViewportSize({ width: 1600, height: 1000 });
+
+      // Move: one PUT of the complete set with the revisions shown, the saved line, focus kept on the row.
+      const originalNavigation = structuredClone(records.navigation);
+      records.navigation.push({
+        ...structuredClone(records.navigation[0]),
+        id: 'navigation-2',
+        slug: 'navigation-2',
+        data: { ...records.navigation[0].data, title: 'News', url: '/news/', order: 2 },
+      });
+      await page.goto(`${origin}/content/?collection=navigation`);
+      const [orderWrite] = await Promise.all([
+        page.waitForRequest((request) => request.url().endsWith('/_emdash/api/blackbox/link-order')),
+        page.getByRole('button', { name: 'Move News up', exact: true }).click(),
+      ]);
+      assert.deepEqual(orderWrite.postDataJSON(), {
+        collection: 'navigation',
+        entries: [
+          { id: 'navigation-2', expectedRevision: 'order-1' },
+          { id: 'navigation-1', expectedRevision: 'order-1' },
+        ],
+      });
+      await page.getByText('Order saved. Publish from Review changes.', { exact: true }).waitFor();
+      await page.waitForFunction(() => document.activeElement?.getAttribute('data-move') === 'navigation-2:down');
+      records.navigation = originalNavigation;
+
+      // Upload panel: a refused file lists at once with no Retry; an accepted file joins the grid; Hide collapses.
+      const mediaBefore = structuredClone(media);
+      await page.goto(`${origin}/content/?view=media`);
+      await page.getByRole('button', { name: 'Upload images', exact: true }).click();
+      await page.locator('.lst-upload-panel input[type=file]').setInputFiles([
+        { name: 'moving.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') },
+        { name: 'tiny.png', mimeType: 'image/png', buffer: pixels },
+      ]);
+      await page.getByText('Not added. Only JPG, PNG and WebP images upload.', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Open uploaded.png', exact: true }).waitFor();
+      const panel = page.locator('.lst-upload-panel');
+      assert.equal(await panel.getByRole('button', { name: 'Retry', exact: true }).count(), 0);
+      await panel.getByRole('button', { name: 'Hide', exact: true }).click();
+      assert.equal(await page.locator('.lst-drop').isVisible(), false, 'Hide collapses the drop zone');
+      media.splice(0, media.length, ...mediaBefore);
       for (const path of [
         '/content/',
         '/content/?view=footer',
@@ -2908,8 +3153,16 @@ else if (process.argv.includes('--orders-shipping')) {
             ? 'Pages'
             : { artists: 'Artists', releases: 'Releases', distro: 'Distro and merch', news: 'News' }[collection];
         await page.goto(`${origin}/content/?collection=${collection}&id=${records[collection][0].id}`);
-        await page.locator('.cms-editor-toolbar h1').waitFor();
-        await page.getByRole('link', { name: `Back to ${parent}`, exact: true }).waitFor();
+        // Releases and Distro open the record page, which returns through the breadcrumb section link.
+        const recordPage = collection === 'releases' || collection === 'distro';
+        await page.locator(recordPage ? '.rec-title h1' : '.cms-editor-toolbar h1').waitFor();
+        await (
+          recordPage
+            ? page
+                .getByRole('navigation', { name: 'Breadcrumb', exact: true })
+                .getByRole('link', { name: collection === 'releases' ? 'Releases' : 'Distro & merch', exact: true })
+            : page.getByRole('link', { name: `Back to ${parent}`, exact: true })
+        ).waitFor();
         assert.equal(await page.locator('[data-staff-back]').count(), 1, `One editor return: ${collection}`);
       }
       for (const kind of ['release', 'distro', 'merch']) {
@@ -2924,13 +3177,13 @@ else if (process.argv.includes('--orders-shipping')) {
       await page.getByRole('link', { name: 'Back to Distro and merch', exact: true }).click();
       await page.waitForURL((url) => url.pathname === '/content/' && url.searchParams.get('area') === 'merch');
       await page.goto(`${origin}/review/?scope=catalog`);
-      await page.locator('.website-change-list a[href*="/content/"]').first().click();
+      await page.getByRole('link', { name: 'Open entry', exact: true }).click();
       await page.getByRole('link', { name: 'Back to Review changes', exact: true }).click();
       await page.waitForURL((url) => url.pathname === '/review/' && url.searchParams.get('scope') === 'catalog');
       await page.goto(`${origin}/content/?collection=artists&id=artists-1`);
       await page.getByLabel('Artist name', { exact: true }).waitFor();
       await page
-        .getByRole('navigation', { name: 'Staff workspace', exact: true })
+        .getByRole('navigation', { name: 'Areas', exact: true })
         .getByRole('link', { name: 'Images', exact: true })
         .click();
       await page.getByRole('heading', { name: 'Images', exact: true }).waitFor();
@@ -3054,20 +3307,34 @@ else if (process.argv.includes('--orders-shipping')) {
       return box.top >= 0 && box.bottom <= innerHeight;
     });
     await page.goto(`${origin}/content/?collection=releases`);
-    await page.getByRole('button', { name: 'Hide navigation', exact: true }).waitFor();
-    const topNavigation = page.locator('.staff-top-navigation');
-    const navigationLabels = ['Overview', 'Catalog', 'Website', 'Images', 'Stock', 'Orders', 'Stats'];
+    await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).waitFor();
+    const topNavigation = page.getByRole('navigation', { name: 'Areas', exact: true });
+    const navigationLabels = [
+      'Overview',
+      'Releases',
+      'Distro & merch',
+      'Artists',
+      'Pages',
+      'News',
+      'Shows',
+      'Navigation & footer',
+      'Label details',
+      'Stock',
+      'Orders',
+      'Images',
+      'Stats',
+    ];
     assert.deepEqual(await topNavigation.getByRole('link').allTextContents(), navigationLabels);
-    await page.getByRole('button', { name: 'Hide navigation', exact: true }).click();
+    await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
     await page.reload();
-    await page.getByRole('button', { name: 'Show navigation', exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Show navigation', exact: true }).click();
+    await page.getByRole('button', { name: 'Expand sidebar', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
     for (const [name, path] of [
       ['Stock', '/stock/'],
       ['Orders', '/orders/'],
       ['Images', '/content/?view=media'],
-      ['Website', '/content/'],
-      ['Catalog', '/content/?collection=releases'],
+      ['Pages', '/content/'],
+      ['Releases', '/content/?collection=releases'],
       ['Overview', '/'],
     ]) {
       if (name === 'Stock')
@@ -3110,17 +3377,25 @@ else if (process.argv.includes('--orders-shipping')) {
         );
         state.compactProbe = null;
       }
-      assert.equal(
-        await page.locator('.staff-context-navigation').count(),
-        ['Catalog', 'Website'].includes(name) ? 1 : 0,
-      );
     }
-    await page.getByRole('button', { name: 'Menu', exact: true }).click();
     assert.equal(
       await page.getByRole('link', { name: 'View website', exact: true }).getAttribute('href'),
       expectedWebsiteUrl,
     );
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await page
+      .getByRole('menu')
+      .waitFor({ timeout: 5000 })
+      .catch(async (error) => {
+        // Diagnostic for the Firefox-only miss: where the New menu and focus are when it does not open.
+        console.error('New menu did not open:', {
+          url: page.url(),
+          expanded: await page.getByRole('button', { name: 'New', exact: true }).getAttribute('aria-expanded'),
+          active: await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 200)),
+          dialogs: await page.getByRole('dialog').count(),
+        });
+        throw error;
+      });
     for (const [name, href] of [
       ['Artist', '/content/?collection=artists&new=1'],
       ['Release', '/items/new/?kind=release'],
@@ -3136,17 +3411,15 @@ else if (process.argv.includes('--orders-shipping')) {
     await page.getByRole('status').filter({ hasText: 'Changes saved' }).first().waitFor();
     for (const width of [390, 768, 1280, 1439, 1440, 1600]) {
       await page.setViewportSize({ width, height: 900 });
-      assert.equal(await topNavigation.isVisible(), width >= 1440);
+      // The sidebar follows a media query after the resize; wait for the layout it settles on.
+      await topNavigation.waitFor({ state: width >= 768 ? 'visible' : 'hidden', timeout: 5000 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-      if (width < 1440) {
+      if (width < 768) {
         await page.getByRole('button', { name: 'Menu', exact: true }).click();
-        const drawer = page.getByRole('dialog', { name: 'Staff workspace', exact: true });
+        const drawer = page.getByRole('dialog', { name: 'Staff navigation', exact: true });
         await drawer.waitFor();
         assert.deepEqual(
-          await drawer
-            .getByRole('navigation', { name: 'Staff workspace', exact: true })
-            .getByRole('link')
-            .allTextContents(),
+          await drawer.getByRole('navigation', { name: 'Areas', exact: true }).getByRole('link').allTextContents(),
           navigationLabels,
         );
         await page.keyboard.press('Shift+Tab');
@@ -3168,7 +3441,7 @@ else if (process.argv.includes('--orders-shipping')) {
     await page.getByLabel('Artist name', { exact: true }).fill('Saved before switching area');
     await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page
-      .getByRole('dialog', { name: 'Staff workspace', exact: true })
+      .getByRole('dialog', { name: 'Staff navigation', exact: true })
       .getByRole('link', { name: 'Stock', exact: true })
       .click();
     await page.waitForURL((url) => url.pathname === '/stock/');
@@ -3274,7 +3547,7 @@ else if (process.argv.includes('--orders-shipping')) {
       'Last typing before leaving',
       'Navigation drains edits made during an in-flight save',
     );
-    await page.getByRole('button', { name: /Last typing before leaving/ }).click();
+    await page.getByRole('link', { name: /Last typing before leaving/ }).click(); // List rows open records as links.
     state.saveDelay = 0;
     state.failSave = true;
     await artistName.fill('Keep failed save');
@@ -3283,15 +3556,13 @@ else if (process.argv.includes('--orders-shipping')) {
     await page.setViewportSize({ width: 390, height: 900 });
     await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page
-      .getByRole('dialog', { name: 'Staff workspace', exact: true })
+      .getByRole('dialog', { name: 'Staff navigation', exact: true })
       .getByRole('link', { name: 'Orders', exact: true })
       .click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Keep editing', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Staff workspace', exact: true }).waitFor();
-    await page
-      .getByRole('dialog', { name: 'Staff workspace', exact: true })
-      .getByRole('button', { name: 'Close', exact: true })
-      .click();
+    await page.getByRole('dialog', { name: 'Staff navigation', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Staff navigation', exact: true }).waitFor({ state: 'hidden' });
     assert.equal(
       await artistName.inputValue(),
       'Keep failed save',
@@ -3328,7 +3599,7 @@ else if (process.argv.includes('--orders-shipping')) {
         ]),
       ),
     );
-    await page.getByRole('link', { name: 'Review changes', exact: true }).click();
+    await page.getByRole('link', { name: /^Review changes(, \d+ waiting)?$/ }).click(); // The link names its count.
     await page.getByRole('heading', { name: 'Review your changes', exact: true }).waitFor();
     assert.ok((await page.url()).includes('/content/'), 'Single-entry review stays in the editor');
     for (const width of [390, 768, 1280, 1600]) {
@@ -3526,7 +3797,8 @@ else if (process.argv.includes('--orders-shipping')) {
     await bandcamp.fill('https://mistyroute.bandcamp.com/album/ethos');
     assert.equal((await playerSaved).status(), 200);
     await bandcamp.fill('https://mistyroute.bandcamp.com/album/fail');
-    await page.getByText('Bandcamp unavailable.', { exact: true }).waitFor();
+    // The field error announces it; the section summary repeats it as plain text.
+    await page.getByRole('alert').filter({ hasText: 'Bandcamp unavailable.' }).waitFor();
     assert.equal(records.releases.find((item) => item.id === created.id).data.bandcamp_embed_url, resolvedPlayer);
     const releaseTitle = page.getByRole('textbox', { name: 'Release title', exact: true });
     const savedTitle = await releaseTitle.inputValue();
@@ -3541,7 +3813,8 @@ else if (process.argv.includes('--orders-shipping')) {
     const retryLookup = page.waitForResponse((response) => response.url().endsWith('/blackbox/bandcamp/resolve'));
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await retryLookup;
-    await page.getByText('Bandcamp unavailable.', { exact: true }).waitFor();
+    // The field error announces it; the section summary repeats it as plain text.
+    await page.getByRole('alert').filter({ hasText: 'Bandcamp unavailable.' }).waitFor();
     assert.equal(bandcampCalls.filter((url) => url.endsWith('/album/fail')).length, 2);
     await page.getByRole('button', { name: 'Revert', exact: true }).click();
     assert.equal(await bandcamp.inputValue(), resolvedPlayer);
@@ -3593,7 +3866,11 @@ else if (process.argv.includes('--orders-shipping')) {
       await clips.getByRole('textbox', { name: 'YouTube URL' }).first().inputValue(),
       'https://www.youtube.com/watch?v=abcdefghijk',
     );
-    await page.getByRole('status').filter({ hasText: 'Changes saved' }).waitFor();
+    // The record page header shows the last save.
+    await page
+      .getByText(/Saved \d{2}:\d{2}$/)
+      .first()
+      .waitFor();
     assert.deepEqual(records.releases.find((item) => item.id === created.id).data.singles, [
       { title: 'First single', url: 'https://example.com/listen' },
     ]);
@@ -3617,7 +3894,10 @@ else if (process.argv.includes('--orders-shipping')) {
     assert.equal(await page.getByLabel('Track 1 title', { exact: true }).inputValue(), 'Opening track');
     assert.equal(await page.getByLabel('Track 2 title', { exact: true }).inputValue(), 'Closing track');
     await page.getByRole('button', { name: 'Move track 2 up', exact: true }).click();
-    await page.getByRole('status').filter({ hasText: 'Changes saved' }).waitFor();
+    await page
+      .getByText(/Saved \d{2}:\d{2}$/)
+      .first()
+      .waitFor();
     assert.deepEqual(records.releases.find((item) => item.id === created.id).data.tracklist, {
       format: 'cd',
       // Track lengths are stored as whole seconds: 3:42 is 222.
@@ -3626,7 +3906,10 @@ else if (process.argv.includes('--orders-shipping')) {
     await page.screenshot({ path: resolve(artifacts, 'staff-tracklist-390.png') });
     await page.getByRole('button', { name: 'Remove tracklist', exact: true }).click();
     await page.getByRole('button', { name: 'Add tracklist', exact: true }).waitFor();
-    await page.getByRole('status').filter({ hasText: 'Changes saved' }).waitFor();
+    await page
+      .getByText(/Saved \d{2}:\d{2}$/)
+      .first()
+      .waitFor();
     assert.equal(records.releases.find((item) => item.id === created.id).data.tracklist, null);
     const savedPlayerRelease = records.releases.find((item) => item.id === created.id);
     savedPlayerRelease.liveData = { ...structuredClone(savedPlayerRelease.data), bandcamp_embed_url: resolvedPlayer };
@@ -3634,8 +3917,9 @@ else if (process.argv.includes('--orders-shipping')) {
     savedPlayerRelease.draftRevisionId = 'draft-player';
     await page.reload();
     assert.equal(await bandcamp.inputValue(), '');
-    await page.getByRole('button', { name: 'More draft actions', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Discard saved changes', exact: true }).click();
+    // The record page More menu names its item; each menu item carries a short reason line.
+    await page.getByRole('button', { name: /^More actions for / }).click();
+    await page.getByRole('menuitem', { name: /^Discard saved changes/ }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Discard saved changes', exact: true }).click();
     await page.getByText('Saved changes discarded. The live version is now shown.', { exact: true }).waitFor();
     await page.waitForFunction(
@@ -3657,26 +3941,28 @@ else if (process.argv.includes('--orders-shipping')) {
         },
       })),
     );
+    // Area and format sit in the list toolbar from tablet width; phones open them in the Filters sheet.
+    await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${origin}/content/?collection=distro`);
     await page.getByRole('combobox', { name: 'Catalog area', exact: true }).selectOption('merch');
-    await page.getByRole('textbox', { name: 'Search distro and merch', exact: true }).fill('Browse');
-    await page.getByRole('button', { name: /Browse 000/ }).waitFor();
-    await page.getByRole('button', { name: /Browse 001/ }).waitFor({ state: 'hidden' });
+    await page.getByRole('textbox', { name: 'Search distro & merch', exact: true }).fill('Browse');
+    await page.getByRole('link', { name: /Browse 000/ }).waitFor();
+    await page.getByRole('link', { name: /Browse 001/ }).waitFor({ state: 'hidden' });
     await page
-      .getByRole('navigation', { name: 'Catalog pages, top', exact: true })
-      .getByRole('button', { name: 'Next', exact: true })
+      .getByRole('navigation', { name: 'Pages', exact: true })
+      .getByRole('button', { name: 'Next page', exact: true })
       .click();
-    await page.getByRole('button', { name: /Browse 050/ }).waitFor();
-    await page.getByRole('button', { name: /Browse 050/ }).click();
+    await page.getByRole('link', { name: /Browse 050/ }).waitFor();
+    await page.getByRole('link', { name: /Browse 050/ }).click();
     await page.locator('#content-title').waitFor();
     await page.goBack();
-    await page.getByRole('button', { name: /Browse 050/ }).waitFor();
+    await page.getByRole('link', { name: /Browse 050/ }).waitFor();
     await page
-      .getByRole('navigation', { name: 'Catalog pages, top', exact: true })
-      .getByRole('button', { name: 'Previous', exact: true })
+      .getByRole('navigation', { name: 'Pages', exact: true })
+      .getByRole('button', { name: 'Previous page', exact: true })
       .click();
-    await page.getByRole('button', { name: /Browse 000/ }).waitFor();
-    // Shared review retains selections across pages and publishes a mixed batch once.
+    await page.getByRole('link', { name: /Browse 000/ }).waitFor();
+    // Review changes pre-selects ready changes (20 at most), keeps them across pages and publishes them in one batch.
     await page.goto(`${origin}/review/?scope=catalog`);
     await page.locator('.website-change-list article').first().waitFor();
     for (const width of [390, 768, 1280, 1440, 1600]) {
@@ -3685,16 +3971,20 @@ else if (process.argv.includes('--orders-shipping')) {
       await page.screenshot({ path: resolve(artifacts, `website-review-${width}.png`) });
     }
 
-    await page.getByRole('button', { name: 'Select ready changes on this page' }).click();
-    await page.getByText('20/20 changes selected', { exact: true }).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Select ready changes on this page' }).isEnabled(), false);
-    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    await page
+      .getByRole('status')
+      .filter({ hasText: /^20 selected$/ })
+      .waitFor(); // Also shown in the bar.
+    const changePages = page.getByRole('navigation', { name: 'Changes pages', exact: true });
+    await changePages.getByRole('button', { name: 'Next', exact: true }).click();
     await page.waitForURL((url) => url.searchParams.has('cursor'));
     await page.reload();
-    await page.getByText('20/20 changes selected', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Previous', exact: true }).click();
-    await page.getByRole('button', { name: 'Review selected changes', exact: true }).click();
-    await page.getByRole('heading', { name: 'Review your changes', exact: true }).waitFor();
+    await page
+      .getByRole('status')
+      .filter({ hasText: /^20 selected$/ })
+      .waitFor(); // Also shown in the bar.
+    await changePages.getByRole('button', { name: 'Previous', exact: true }).click();
+    await page.getByRole('radio', { name: 'Preview', exact: true }).click();
     await page.getByRole('status').filter({ hasText: 'Preview up to date' }).waitFor();
     const reviewFrame = page.locator('iframe[data-preview-readiness="ready"]');
     assert.ok((await reviewFrame.boundingBox()).height >= 350, 'Standalone review loads the preview layout styles');
@@ -3706,7 +3996,7 @@ else if (process.argv.includes('--orders-shipping')) {
       }, visibility);
       await page.waitForTimeout(50);
     }
-    assert.equal(await page.getByRole('button', { name: 'Review latest changes' }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Review again' }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Publish 20 changes', exact: true }).isEnabled(), true);
     assert.equal(await reviewFrame.getAttribute('data-preview-generation'), reviewGeneration);
     const batch = page.waitForRequest(
@@ -3715,10 +4005,28 @@ else if (process.argv.includes('--orders-shipping')) {
     state.publication = 'live';
     await page.getByRole('button', { name: 'Publish 20 changes', exact: true }).click();
     const chosen = (await batch).postDataJSON().records;
-    assert.equal(chosen.length, 20);
+    // A selling Release runs its own price, website and shop plan after the batch, never inside it. The review
+    // order now fills the first 20 with Distro and Artists, so the batch may hold all 20.
+    const batchKeys = chosen.map((item) => `${item.collection}/${item.recordId}`);
+    const sellingKeys = ['releases/releases-retained', 'releases/releases-1'];
+    assert.equal(
+      batchKeys.filter((key) => sellingKeys.includes(key)).length,
+      0,
+      `Batch records: ${batchKeys.join(', ')}`,
+    );
+    const ownRuns = 20 - chosen.length;
+    assert.ok(ownRuns === 0 || ownRuns === 1, `Only a selling item leaves the batch: ${batchKeys.join(', ')}`);
     assert.ok(new Set(chosen.map((item) => item.collection)).size > 1);
-    await page.getByRole('button', { name: 'Back to changes', exact: true }).click();
-    await page.getByText('0/20 changes selected', { exact: true }).waitFor();
+    // The bar shows the outcome and a status region announces it.
+    await page
+      .getByRole('status')
+      .filter({ hasText: /changes? (is|are) on the website/ })
+      .waitFor();
+    assert.equal(
+      await page.evaluate(() => JSON.parse(sessionStorage.getItem('blackbox-website-review:')).length),
+      ownRuns,
+      'Published changes leave the selection; a selling item stays until its own run finishes',
+    );
     records.distro = originalDistro;
 
     // Explicit visual-preview bypass and lost-response recovery reuse one operation
@@ -3735,7 +4043,7 @@ else if (process.argv.includes('--orders-shipping')) {
     );
     state.previewImageFailure = true;
     state.publication = 'pending';
-    await page.getByRole('link', { name: 'Review changes', exact: true }).click();
+    await page.getByRole('link', { name: /^Review changes(, \d+ waiting)?$/ }).click(); // The link names its count.
     await page.getByRole('alert').filter({ hasText: 'Preview images could not load' }).waitFor();
     const publicationCount = publications.length;
     const publicationRoute = '**/_emdash/api/blackbox/content-publications';
@@ -3746,15 +4054,15 @@ else if (process.argv.includes('--orders-shipping')) {
     const lostResponse = page.waitForEvent('requestfailed', (request) =>
       request.url().endsWith('/blackbox/content-publications'),
     );
-    await page.getByRole('button', { name: 'Publish without preview', exact: true }).click();
+    await page.getByRole('button', { name: 'Publish change', exact: true }).click();
     await lostResponse;
-    await page.getByRole('button', { name: 'Check status', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
     await page.unroute(publicationRoute);
     await page.goto(`${origin}/review/`);
-    await page.getByRole('button', { name: 'Check status', exact: true }).waitFor();
+    await page.getByRole('list', { name: 'Publication stages', exact: true }).waitFor();
     await page.reload();
     state.publication = 'live';
-    await page.getByRole('heading', { name: 'Your changes are on the website', exact: true }).waitFor();
+    await page.getByText('1 change is on the website.', { exact: true }).waitFor();
     assert.equal(
       publications.length,
       publicationCount + 1,
@@ -3810,9 +4118,10 @@ else if (process.argv.includes('--orders-shipping')) {
     await page.goto(`${origin}/stock/`);
     await page.locator('.inventory-row').first().waitFor();
     assert.equal(await page.locator('.inventory-row').count(), 25);
-    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    const inventoryPages = page.getByRole('navigation', { name: 'Inventory pages', exact: true });
+    await inventoryPages.getByRole('button', { name: 'Next', exact: true }).click();
     await page.waitForURL(/cursor=25/);
-    await page.getByRole('button', { name: 'Previous', exact: true }).click();
+    await inventoryPages.getByRole('button', { name: 'Previous', exact: true }).click();
     await page.waitForURL((url) => !url.searchParams.has('cursor'));
     await page.getByRole('combobox', { name: 'Inventory area' }).selectOption('release');
     await page.waitForFunction(() => document.querySelectorAll('.inventory-row').length === 2);
@@ -3865,7 +4174,7 @@ else if (process.argv.includes('--orders-shipping')) {
     assert.equal(await page.getByRole('button', { name: 'Save count', exact: true }).isEnabled(), false);
     await page.goto(`${origin}/orders/`);
     await page.getByText('Test customer 0', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    await page.locator('.order-pagination').first().getByRole('button', { name: 'Next', exact: true }).click();
     await page.getByText('Test customer 25', { exact: true }).waitFor();
     await page.getByLabel('Search orders', { exact: true }).fill('ORDER-050');
     await page.clock.runFor(350);

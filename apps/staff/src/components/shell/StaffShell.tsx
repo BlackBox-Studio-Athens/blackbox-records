@@ -1,92 +1,198 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowRight,
-  Boxes,
-  ChartColumn,
-  ChevronLeft,
-  Disc3,
-  FileText,
-  Globe,
-  House,
-  History,
-  ImageIcon,
-  Menu,
-  PanelLeft,
-  Plus,
-} from 'lucide-react';
+  Fragment,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
+import { ChevronDown, ExternalLink, History, Menu, PanelLeft, Plus, RefreshCw, Search } from 'lucide-react';
 import { Button } from '../ui/button';
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '../ui/breadcrumb';
+import { Kbd } from '../ui/kbd';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+} from '../ui/sidebar';
 import { getInternalStockApiBaseUrl } from '../../lib/backend/internal-stock-api';
 import { publicationHistoryEvent, type PublicationHistoryFilter } from '../../lib/publication-history-events';
-import StaffBack from '../../lib/StaffBack';
-import { staffEntry, staffLink, staffTarget } from '../../lib/staff-navigation';
+import {
+  returnStaffTask,
+  staffEntry,
+  staffEntryName,
+  staffEntryNameEvent,
+  staffLink,
+  staffTarget,
+} from '../../lib/staff-navigation';
 import { acquireLenisModalLock } from '../../lib/lenis-scroll';
 import { singletonContentSections, type ContentSection } from '../../lib/content-sections';
+import {
+  shellPlace,
+  showsBreadcrumb,
+  isGroupFolded,
+  navigation,
+  overviewPlace,
+  railLinkSize,
+  reviewChangesHref,
+  type PlaceGroup,
+} from './shell-places';
+import type { default as NewMenuComponent, NewMenuEntry } from './NewMenu';
 
 const PublicationHistory = lazy(() => import('../publication/PublicationHistory'));
 const ReviewChangesControl = lazy(() => import('./ReviewChangesControl'));
+const SearchPalette = lazy(() => import('./SearchPalette'));
+// The back link shows only after hydration, on list pages, so it loads then.
+const StaffBack = lazy(() => import('../../lib/StaffBack'));
 
-const areas = [
-  { label: 'Overview', href: '/', icon: House, color: 'overview', links: [] },
-  {
-    label: 'Catalog',
-    href: '/content/?collection=releases',
-    icon: Disc3,
-    color: 'catalog',
-    links: [
-      { label: 'Artists', href: '/content/?collection=artists', icon: Disc3 },
-      { label: 'Releases', href: '/content/?collection=releases', icon: Disc3 },
-      { label: 'Distro & merch', href: '/content/?collection=distro', icon: Boxes },
-    ],
-  },
-  {
-    label: 'Website',
-    href: '/content/',
-    icon: Globe,
-    color: 'website',
-    links: [
-      { label: 'Pages', href: '/content/', icon: FileText },
-      { label: 'News', href: '/content/?collection=news', icon: FileText },
-      { label: 'Shows', href: '/content/?collection=shows', icon: FileText },
-      { label: 'Navigation & footer', href: '/content/?view=footer', icon: Menu },
-      { label: 'Label details', href: '/content/?collection=settings', icon: House },
-    ],
-  },
-  { label: 'Images', href: '/content/?view=media', icon: ImageIcon, color: 'images', links: [] },
-  { label: 'Stock', href: '/stock/', icon: Boxes, color: 'stock', links: [] },
-  { label: 'Orders', href: '/orders/', icon: FileText, color: 'orders', links: [] },
-  { label: 'Stats', href: '/stats/', icon: ChartColumn, color: 'stats', links: [] },
-];
-const additions = [
-  { label: 'Artist', href: '/content/?collection=artists&new=1', icon: Disc3 },
-  { label: 'Release', href: '/items/new/?kind=release', icon: Disc3 },
-  { label: 'Distro', href: '/items/new/?kind=distro', icon: Boxes },
-  { label: 'Merch', href: '/items/new/?kind=merch', icon: Boxes },
-];
+/** The one shell surface open over the page: the phone menu, Publication history, the search palette or the New menu. */
+export type ShellOverlay =
+  | { kind: 'none' }
+  | { kind: 'menu' }
+  | { kind: 'history'; filter: PublicationHistoryFilter }
+  | { kind: 'palette' }
+  | { kind: 'new' };
+
+const noOverlay: ShellOverlay = { kind: 'none' };
+
+/** Opening the overlay that is already open closes it; any other request replaces the open one. */
+export function toggleOverlay(current: ShellOverlay, next: ShellOverlay): ShellOverlay {
+  return current.kind === next.kind ? noOverlay : next;
+}
+
+type BreadcrumbClick = Pick<
+  MouseEvent,
+  'defaultPrevented' | 'button' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'preventDefault'
+>;
+
+/** Back to the list keeps its page, filters and the row that was open. */
+export function returnFromBreadcrumb(event: BreadcrumbClick) {
+  // A prevented click belongs to an editor leave guard, which returns once it may.
+  if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  event.preventDefault();
+  returnStaffTask();
+}
+
+const sidebarPreferenceKey = 'staff-navigation:sidebar';
+const retiredSidebarKeys = ['staff-navigation:Catalog', 'staff-navigation:Website'];
+
+/** The rail preference; a member who hid either old contextual sidebar starts collapsed. */
+function readSidebarCollapsed(): boolean {
+  try {
+    const stored = localStorage.getItem(sidebarPreferenceKey);
+    if (stored) return stored === 'collapsed';
+    return retiredSidebarKeys.some((key) => localStorage.getItem(key) === 'hidden');
+  } catch {
+    return false;
+  }
+}
+
+function storeSidebarCollapsed(collapsed: boolean) {
+  try {
+    localStorage.setItem(sidebarPreferenceKey, collapsed ? 'collapsed' : 'expanded');
+  } catch {
+    /* Optional preference. */
+  }
+}
+
+type NewMenu = typeof NewMenuComponent;
+const loadNewMenu = () => import('./NewMenu').then((module) => module.default);
+// The keys that open a Radix menu from its trigger.
+const newMenuKeys = new Set(['Enter', ' ', 'ArrowDown']);
+
+function useMediaQuery(query: string, serverValue: boolean) {
+  const [matches, setMatches] = useState(serverValue);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const update = () => setMatches(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, [query]);
+  return matches;
+}
+
+/** Follows a link as a click, so save interception and Staff return links apply as for any other link. */
+function followLink(href: string, newTab = false) {
+  const link = document.createElement('a');
+  link.href = href;
+  if (newTab) {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+function publicWebsiteUrl(environment?: string) {
+  return environment === 'uat'
+    ? 'https://blackbox-records-web-uat.pages.dev/'
+    : environment === 'prd'
+      ? 'https://blackbox-records-web.pages.dev/'
+      : 'http://127.0.0.1:4321/blackbox-records/';
+}
 
 export default function StaffShell({
   children,
   title,
   environment,
+  path = '',
 }: {
   children: ReactNode;
   title: string;
   environment?: string;
+  /** The request path of the server render, so the first paint marks the right place. */
+  path?: string;
 }) {
   const [location, setLocation] = useState('');
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [hiddenAreas, setHiddenAreas] = useState<string[]>([]);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyFilter, setHistoryFilter] = useState<PublicationHistoryFilter>({});
+  const [entryName, setEntryName] = useState<string | null>(null);
+  useEffect(() => {
+    setEntryName(staffEntryName());
+    const update = (event: Event) => setEntryName((event as CustomEvent<string | null>).detail);
+    window.addEventListener(staffEntryNameEvent, update);
+    return () => window.removeEventListener(staffEntryNameEvent, update);
+  }, []);
+  const [overlay, setOverlay] = useState<ShellOverlay>(noOverlay);
+  const [collapsed, setCollapsed] = useState(false);
+  const [flippedGroups, setFlippedGroups] = useState<ReadonlySet<PlaceGroup>>(new Set());
+  const [shortcut, setShortcut] = useState({ label: 'Ctrl K', keys: 'Control+K' });
+  const [newMenu, setNewMenu] = useState<{ Menu: NewMenu; entry: NewMenuEntry } | null>(null);
+  const newMenuLoading = useRef(false);
+  const newMenuOpening = useRef<'closed' | 'pointer' | 'key'>('closed');
+  const newButton = useRef<HTMLButtonElement | null>(null);
+  const wide = useMediaQuery('(min-width: 1024px)', true);
+  // Short desktop windows fold the sidebar groups; the phone drawer scrolls instead.
+  const shortWindow = useMediaQuery('(max-height: 859px) and (min-width: 768px)', false);
   const historyFocus = useRef<HTMLElement | null>(null);
+  const historyUrl = useRef('');
   const menuUnlock = useRef<(() => void) | undefined>(undefined);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const menuScrollRootRef = useCallback((root: HTMLDivElement | null) => {
     menuUnlock.current?.();
     menuUnlock.current = root ? acquireLenisModalLock(root) : undefined;
   }, []);
-  const historyUrl = useRef('');
   const base = getInternalStockApiBaseUrl();
+
   useEffect(() => {
     let cancelled = false;
     let disconnect: (() => void) | undefined;
@@ -132,13 +238,8 @@ export default function StaffShell({
   useEffect(() => {
     const update = () => setLocation(window.location.pathname + window.location.search);
     update();
-    try {
-      setHiddenAreas(
-        ['Catalog', 'Website'].filter((area) => localStorage.getItem(`staff-navigation:${area}`) === 'hidden'),
-      );
-    } catch {
-      /* Navigation remains available when storage is disabled. */
-    }
+    setCollapsed(readSidebarCollapsed());
+    if (/Mac|iPhone|iPad/.test(navigator.platform)) setShortcut({ label: '⌘K', keys: 'Meta+K' });
     window.addEventListener('popstate', update);
     window.addEventListener('staff:navigation', update);
     return () => {
@@ -146,27 +247,39 @@ export default function StaffShell({
       window.removeEventListener('staff:navigation', update);
     };
   }, []);
+  useEffect(() => {
+    const togglePalette = (event: KeyboardEvent) => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      // The code, not the key, so Greek and other layouts open it too.
+      if (event.code !== 'KeyK' || event.altKey || event.shiftKey) return;
+      if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return;
+      // Radix modal dialogs show an overlay and may not set aria-modal; the palette itself still toggles.
+      const modal = document.querySelector(
+        '[role="dialog"][aria-modal="true"], dialog[open], [data-slot$="-overlay"][data-state="open"]',
+      );
+      if (modal && !document.querySelector('.staff-palette[data-state="open"]')) return;
+      event.preventDefault();
+      setOverlay((current) => toggleOverlay(current, { kind: 'palette' }));
+    };
+    window.addEventListener('keydown', togglePalette);
+    return () => window.removeEventListener('keydown', togglePalette);
+  }, []);
 
   function showHistory(filter: PublicationHistoryFilter = {}, trigger?: HTMLElement | null) {
     historyFocus.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    setHistoryFilter(filter);
-    setMenuOpen(false);
-    window.setTimeout(() => setHistoryOpen(true), 0);
+    setOverlay(noOverlay);
+    window.setTimeout(() => setOverlay({ kind: 'history', filter }), 0);
   }
 
   function closeHistory(open: boolean) {
-    setHistoryOpen(open);
-    if (!open) {
-      const trigger = historyFocus.current;
-      window.requestAnimationFrame(() => trigger?.focus());
-    }
+    if (open) return;
+    setOverlay(noOverlay);
+    const trigger = historyFocus.current;
+    window.requestAnimationFrame(() => trigger?.focus());
   }
 
   useEffect(() => {
-    const open = (event: Event) => {
-      const detail = (event as CustomEvent<PublicationHistoryFilter>).detail ?? {};
-      showHistory(detail);
-    };
+    const open = (event: Event) => showHistory((event as CustomEvent<PublicationHistoryFilter>).detail ?? {});
     window.addEventListener(publicationHistoryEvent, open);
     return () => window.removeEventListener(publicationHistoryEvent, open);
   }, []);
@@ -178,130 +291,101 @@ export default function StaffShell({
     const recordId = url.searchParams.get('id');
     showHistory({ ...(collection ? { collection } : {}), ...(recordId ? { recordId } : {}) });
   }, [location]);
+
   const url = new URL(location || '/', 'https://staff.invalid');
-  const section =
-    url.searchParams.get('collection') ??
-    (url.pathname.startsWith('/items/')
-      ? ['distro', 'merch'].includes(url.searchParams.get('kind') ?? '')
-        ? 'distro'
-        : 'releases'
-      : null);
-  const view = url.searchParams.get('view');
-  const area = areas.find(
-    (entry) =>
-      entry.color ===
-      (url.pathname.startsWith('/orders/')
-        ? 'orders'
-        : url.pathname.startsWith('/stats/')
-          ? 'stats'
-          : url.pathname.startsWith('/stock/')
-            ? 'stock'
-            : view === 'media'
-              ? 'images'
-              : ['artists', 'releases', 'distro'].includes(section ?? '')
-                ? 'catalog'
-                : url.pathname.startsWith('/content/')
-                  ? 'website'
-                  : 'overview'),
-  )!;
-  const selectedHref =
-    area.color === 'website'
-      ? view === 'footer' || ['navigation', 'socials', 'newsletter'].includes(section ?? '')
-        ? '/content/?view=footer'
-        : ['news', 'shows', 'settings'].includes(section ?? '')
-          ? `/content/?collection=${section}`
-          : '/content/'
-      : `/content/?collection=${section}`;
-  const hidden = hiddenAreas.includes(area.label);
-  const publicUrl =
-    environment === 'uat'
-      ? 'https://blackbox-records-web-uat.pages.dev/'
-      : environment === 'prd'
-        ? 'https://blackbox-records-web.pages.dev/'
-        : 'http://127.0.0.1:4321/blackbox-records/';
+  const section = url.searchParams.get('collection');
+  const place = shellPlace(location, path);
+  // A record page adds its entry name; the section before it links back to the list.
+  const trail = !showsBreadcrumb(location, place)
+    ? []
+    : entryName && place.href && url.searchParams.has('id')
+      ? [...place.trail, entryName]
+      : place.trail;
+  const expanded = !collapsed && wide;
+  const publicUrl = publicWebsiteUrl(environment);
+  const showBack =
+    !!location &&
+    url.pathname !== '/' &&
+    !url.searchParams.has('id') &&
+    !url.searchParams.has('new') &&
+    !url.searchParams.has('variantId') &&
+    !url.searchParams.has('checkoutSessionId') &&
+    url.pathname !== '/items/new/' &&
+    !singletonContentSections.includes(section as ContentSection);
 
-  function toggleNavigation() {
-    setHiddenAreas((current) => (hidden ? current.filter((label) => label !== area.label) : [...current, area.label]));
-    try {
-      localStorage.setItem(`staff-navigation:${area.label}`, hidden ? 'visible' : 'hidden');
-    } catch {
-      /* Optional preference. */
-    }
+  function setExpanded(open: boolean) {
+    setCollapsed(!open);
+    storeSidebarCollapsed(!open);
   }
 
-  function primaryLinks() {
-    return areas.map(({ label, href, icon: Icon, color }) => (
-      <a
-        key={label}
-        href={href}
-        className="staff-area-link"
-        data-area={color}
-        aria-current={
-          !url.pathname.startsWith('/review/') && !url.pathname.startsWith('/calendar/') && area.label === label
-            ? 'page'
-            : undefined
-        }
+  function flipGroup(group: PlaceGroup) {
+    setFlippedGroups((current) => {
+      const next = new Set(current);
+      if (!next.delete(group)) next.add(group);
+      return next;
+    });
+  }
+
+  // The icon rail names each row on hover, as the approved preview does; expanded rows show their text.
+  const railTip = (label: string) => (expanded ? undefined : label);
+
+  // Until the page location is known, Review changes cannot tell whether to share the Overview read.
+  const reviewPlaceholder = (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        asChild
+        title={railTip('Checking changes…')}
+        className={`staff-side-link staff-side-muted ${railLinkSize}`}
       >
-        <span className="staff-area-icon">
-          <Icon aria-hidden="true" />
+        <span role="status">
+          <RefreshCw aria-hidden="true" className="staff-spin" />
+          <span>Checking changes…</span>
         </span>
-        <span>{label}</span>
-      </a>
-    ));
-  }
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
 
-  function contextualLinks() {
-    return area.links.map(({ label, href, icon: Icon }) => (
-      <a key={href} href={href} aria-current={selectedHref === href ? 'page' : undefined}>
-        <Icon aria-hidden="true" className="size-4 shrink-0" />
-        {label}
-      </a>
-    ));
-  }
-
-  function utilities() {
-    return (
-      <>
-        <Button
-          type="button"
-          variant="outline"
-          className="staff-history-link"
-          onClick={(event) => showHistory({}, event.currentTarget)}
-        >
-          <History aria-hidden="true" />
-          Publication history
-        </Button>
-        <a
-          className="staff-history-link rounded-md border border-input px-3 text-sm"
-          href="/calendar/"
-          aria-current={url.pathname === '/calendar/' ? 'page' : undefined}
-        >
-          Calendar
-        </a>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline">
-              <Plus aria-hidden="true" />
-              Add
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="cms-surface staff-add-menu" align="end">
-            {additions.map(({ label, href, icon: Icon }) => (
-              <DropdownMenuItem key={href} asChild onSelect={(event) => event.preventDefault()}>
-                <a href={href}>
-                  <Icon aria-hidden="true" />
-                  {label}
-                </a>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <a className="staff-view-website" href={publicUrl} target="_blank" rel="noopener noreferrer">
-          View website
-          <ArrowRight className="-rotate-45" aria-hidden="true" />
-        </a>
-      </>
+  /** Loads the New menu once; it replaces the eager button, which keeps focus and any opening request. */
+  function prepareNewMenu() {
+    if (newMenuLoading.current) return;
+    newMenuLoading.current = true;
+    loadNewMenu().then(
+      (Menu) => {
+        const opening = newMenuOpening.current;
+        // An open menu takes focus itself; a closed one keeps it on the button.
+        const entry: NewMenuEntry =
+          opening === 'key'
+            ? 'first-choice'
+            : opening === 'closed' && document.activeElement === newButton.current
+              ? 'trigger'
+              : 'none';
+        setNewMenu({ Menu, entry });
+      },
+      () => {
+        newMenuLoading.current = false;
+      },
     );
+  }
+
+  function openNewMenu(byKey: boolean) {
+    // Space still clicks after its key opened the menu; the first request decides the focus.
+    if (newMenuOpening.current === 'closed') newMenuOpening.current = byKey ? 'key' : 'pointer';
+    prepareNewMenu();
+    setOverlay({ kind: 'new' });
+  }
+
+  function newButtonKey(event: ReactKeyboardEvent) {
+    if (!newMenuKeys.has(event.key)) return;
+    event.preventDefault();
+    openNewMenu(true);
+  }
+
+  function go(href: string) {
+    setOverlay(noOverlay);
+    // An open editor may take over Review changes, as the sidebar link lets it.
+    if (href === reviewChangesHref && !window.dispatchEvent(new Event('staff:review-changes', { cancelable: true })))
+      return;
+    followLink(href);
   }
 
   return (
@@ -315,101 +399,233 @@ export default function StaffShell({
           </a>
         </aside>
       )}
-      <header className="staff-shell-header">
-        <a className="staff-brand" href="/" aria-label="BlackBox Records Staff">
-          <img src="/logo-horizontal.png" alt="" width="686" height="162" />
-        </a>
-        <nav className="staff-top-navigation" aria-label="Staff workspace">
-          {primaryLinks()}
-        </nav>
-        <div className="staff-header-context">
-          <span className="staff-current-area">
-            {url.pathname.startsWith('/review/')
-              ? 'Changes'
-              : url.pathname.startsWith('/calendar/')
-                ? 'Calendar'
-                : area.label}
-          </span>
-        </div>
-        <Suspense>
-          <ReviewChangesControl />
-        </Suspense>
-        <div className="staff-header-utilities">{utilities()}</div>
-        <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
-          <SheetTrigger asChild>
-            <Button variant="ghost" className="staff-menu-trigger">
-              <Menu aria-hidden="true" />
-              <span>Menu</span>
-            </Button>
-          </SheetTrigger>
-          <SheetContent
-            ref={menuScrollRootRef}
-            side="left"
-            className="cms-surface staff-navigation-drawer"
-            aria-describedby={undefined}
-            data-lenis-scroll-root
-          >
-            <SheetHeader>
-              <SheetTitle>Staff workspace</SheetTitle>
-            </SheetHeader>
-            <nav aria-label="Staff workspace">{primaryLinks()}</nav>
-            {area.links.length > 0 && (
-              <nav className="staff-context-links" aria-label={area.label}>
-                <h2>{area.label}</h2>
-                {contextualLinks()}
-              </nav>
+      <SidebarProvider
+        open={expanded}
+        onOpenChange={setExpanded}
+        openMobile={overlay.kind === 'menu'}
+        onOpenMobileChange={(open) => setOverlay(open ? { kind: 'menu' } : noOverlay)}
+        className="staff-frame"
+        style={{ '--sidebar-width': '248px', '--sidebar-width-icon': '64px' } as CSSProperties}
+      >
+        <Sidebar
+          collapsible="icon"
+          className="staff-sidebar"
+          mobileTitle="Staff navigation"
+          mobileClassName="cms-surface staff-sidebar staff-navigation-drawer"
+          mobileRef={menuScrollRootRef}
+          mobileReturnFocus={menuButton}
+        >
+          <SidebarHeader className="staff-side-head">
+            <a className="staff-brand" href={overviewPlace.href} aria-label="BlackBox Records Staff">
+              {expanded || overlay.kind === 'menu' ? (
+                <img src="/logo-horizontal.png" alt="" width="686" height="162" />
+              ) : (
+                <img src="/favicon.svg" alt="" width="28" height="28" />
+              )}
+            </a>
+            {wide && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="staff-collapse"
+                aria-label={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+              >
+                <PanelLeft aria-hidden="true" />
+              </Button>
             )}
-            <div className="staff-drawer-utilities">{utilities()}</div>
-          </SheetContent>
-        </Sheet>
-      </header>
-      <div className="staff-shell-body">
-        {area.links.length > 0 && (
-          <aside className="staff-context-navigation" data-collapsed={hidden} data-lenis-scroll-root>
-            {!hidden && (
-              <>
-                <h2>{area.label}</h2>
-                <nav className="staff-context-links" aria-label={area.label}>
-                  {contextualLinks()}
-                </nav>
-              </>
-            )}
-            <Button
-              variant="ghost"
-              onClick={toggleNavigation}
-              aria-expanded={!hidden}
-              aria-label={hidden ? 'Show navigation' : 'Hide navigation'}
-            >
-              {hidden ? <PanelLeft aria-hidden="true" /> : <ChevronLeft aria-hidden="true" />}
-              <span>{hidden ? 'Show navigation' : 'Hide navigation'}</span>
-            </Button>
-          </aside>
-        )}
+          </SidebarHeader>
+          <SidebarContent className="staff-side-nav">
+            <nav aria-label="Areas">
+              {navigation.map(({ group, places }, index) => {
+                // The icon rail has no group labels to unfold, so groups fold only in the expanded sidebar.
+                const foldable = shortWindow && expanded;
+                const folded =
+                  !!group &&
+                  isGroupFolded(group, { shortWindow: foldable, current: place.group, flipped: flippedGroups });
+                return (
+                  <SidebarGroup
+                    key={group ?? index}
+                    className="staff-side-group"
+                    // Overview, Images and Stats have no group name, so they are not announced as a group.
+                    aria-label={group ?? undefined}
+                    role={group ? 'group' : undefined}
+                  >
+                    {group &&
+                      (foldable ? (
+                        <SidebarGroupLabel asChild className="staff-side-label">
+                          <button type="button" aria-expanded={!folded} onClick={() => flipGroup(group)}>
+                            {group}
+                            <ChevronDown aria-hidden="true" className="staff-fold-icon" />
+                          </button>
+                        </SidebarGroupLabel>
+                      ) : (
+                        <SidebarGroupLabel className="staff-side-label">{group}</SidebarGroupLabel>
+                      ))}
+                    {!folded && (
+                      <SidebarMenu className="staff-side-menu">
+                        {places.map(({ label, href, icon: Icon, area }) => (
+                          <SidebarMenuItem key={href}>
+                            <SidebarMenuButton
+                              asChild
+                              title={railTip(label)}
+                              isActive={place.href === href}
+                              className={`staff-side-link ${railLinkSize}`}
+                            >
+                              <a href={href} data-area={area} aria-current={place.href === href ? 'page' : undefined}>
+                                <Icon aria-hidden="true" className="staff-area-glyph" />
+                                <span>{label}</span>
+                              </a>
+                            </SidebarMenuButton>
+                          </SidebarMenuItem>
+                        ))}
+                      </SidebarMenu>
+                    )}
+                  </SidebarGroup>
+                );
+              })}
+            </nav>
+          </SidebarContent>
+          <SidebarFooter className="staff-side-foot">
+            <SidebarMenu className="staff-side-menu">
+              {location ? (
+                <Suspense fallback={reviewPlaceholder}>
+                  <ReviewChangesControl
+                    overview={place.href === overviewPlace.href}
+                    current={place.href === reviewChangesHref}
+                  />
+                </Suspense>
+              ) : (
+                reviewPlaceholder
+              )}
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  title={railTip('History')}
+                  className={`staff-side-link ${railLinkSize}`}
+                  onClick={(event) => showHistory({}, event.currentTarget)}
+                >
+                  <History aria-hidden="true" />
+                  <span>History</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  asChild
+                  title={railTip('View website (opens in a new tab)')}
+                  className={`staff-side-link ${railLinkSize}`}
+                >
+                  <a className="staff-view-website" href={publicUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink aria-hidden="true" />
+                    <span>View website</span>
+                  </a>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarFooter>
+        </Sidebar>
         <div className="staff-shell-main">
-          {location &&
-            url.pathname !== '/' &&
-            !url.searchParams.has('id') &&
-            !url.searchParams.has('new') &&
-            !url.searchParams.has('variantId') &&
-            !url.searchParams.has('checkoutSessionId') &&
-            url.pathname !== '/items/new/' &&
-            !singletonContentSections.includes(section as ContentSection) && (
-              <div className="px-4">
-                <StaffBack skipOverview />
-              </div>
+          <header className="staff-topbar">
+            <Button
+              ref={menuButton}
+              variant="ghost"
+              size="icon"
+              className="staff-menu-trigger"
+              aria-label="Menu"
+              aria-expanded={overlay.kind === 'menu'}
+              onClick={() => setOverlay({ kind: 'menu' })}
+            >
+              <Menu aria-hidden="true" />
+            </Button>
+            {/* Without a breadcrumb an empty spacer keeps search and New at the right. */}
+            {!trail.length && <span className="staff-crumb" />}
+            <Breadcrumb aria-label="Breadcrumb" className="staff-crumb" hidden={!trail.length}>
+              <BreadcrumbList>
+                {trail.map((name, index) => (
+                  <Fragment key={`${index}:${name}`}>
+                    {index > 0 && <BreadcrumbSeparator data-crumb-entry={index >= place.trail.length || undefined} />}
+                    <BreadcrumbItem data-crumb-entry={index >= place.trail.length || undefined}>
+                      {index === trail.length - 1 ? (
+                        <BreadcrumbPage>{name}</BreadcrumbPage>
+                      ) : index === place.trail.length - 1 && place.href ? (
+                        <BreadcrumbLink href={place.href} data-staff-back onClick={returnFromBreadcrumb}>
+                          {name}
+                        </BreadcrumbLink>
+                      ) : (
+                        name
+                      )}
+                    </BreadcrumbItem>
+                  </Fragment>
+                ))}
+              </BreadcrumbList>
+            </Breadcrumb>
+            <button
+              type="button"
+              className="staff-search"
+              aria-label="Search or jump to"
+              aria-keyshortcuts={shortcut.keys}
+              onClick={() => setOverlay({ kind: 'palette' })}
+            >
+              <Search aria-hidden="true" />
+              <span className="staff-search-text" aria-hidden="true">
+                Search or jump to…
+              </span>
+              <Kbd className="staff-search-key">{shortcut.label}</Kbd>
+            </button>
+            {newMenu ? (
+              <newMenu.Menu
+                open={overlay.kind === 'new'}
+                onOpenChange={(open) => setOverlay(open ? { kind: 'new' } : noOverlay)}
+                entry={newMenu.entry}
+              />
+            ) : (
+              <Button
+                ref={newButton}
+                className="staff-new"
+                aria-haspopup="menu"
+                aria-expanded={overlay.kind === 'new'}
+                onPointerEnter={prepareNewMenu}
+                onFocus={prepareNewMenu}
+                onClick={() => openNewMenu(false)}
+                onKeyDown={newButtonKey}
+              >
+                <Plus aria-hidden="true" />
+                New
+              </Button>
             )}
+          </header>
+          {showBack && (
+            <div className="px-4">
+              <Suspense fallback={null}>
+                <StaffBack skipOverview />
+              </Suspense>
+            </div>
+          )}
           <main id="main" data-lenis-scroll-root tabIndex={-1} aria-label={title}>
             {children}
           </main>
         </div>
-      </div>
-      {historyOpen && (
+      </SidebarProvider>
+      {overlay.kind === 'palette' && (
+        <Suspense>
+          <SearchPalette
+            onClose={() => setOverlay(noOverlay)}
+            onGo={go}
+            onHistory={() => showHistory({})}
+            onWebsite={() => {
+              setOverlay(noOverlay);
+              followLink(publicUrl, true);
+            }}
+          />
+        </Suspense>
+      )}
+      {overlay.kind === 'history' && (
         <Suspense fallback={<p role="status">Loading history…</p>}>
           <PublicationHistory
             base={base}
-            collection={historyFilter.collection}
-            recordId={historyFilter.recordId}
-            open={historyOpen}
+            collection={overlay.filter.collection}
+            recordId={overlay.filter.recordId}
+            open
             onOpenChange={closeHistory}
           />
         </Suspense>

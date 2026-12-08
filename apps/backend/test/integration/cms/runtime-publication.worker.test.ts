@@ -1,8 +1,15 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
+import type * as CloudflareWorkers from 'cloudflare:workers';
+import { createRequestScopedDb } from '@emdash-cms/cloudflare/db/d1';
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { ContentRepository } from 'emdash';
+import { runMigrations } from 'emdash/db';
 import type { EmDashRuntime } from 'emdash/middleware';
-import { acceptSelectedPublication, processRuntimePublication, selectedPublicationSchema } from './runtime-publication';
+import {
+  acceptSelectedPublication,
+  processRuntimePublication,
+  selectedPublicationSchema,
+} from '../../../src/cms/runtime-publication';
 import {
   activatePublication,
   currentPublicationKey,
@@ -10,14 +17,13 @@ import {
   readPublishedSnapshot,
   PublicSnapshotSelection,
   type PublicationEnvironment,
-} from './published-storage';
-import { invalidatePublicPublication, publicInvalidationPath } from './public-publication-cache';
-import { completeSnapshot, storeSnapshotMedia } from './snapshot-storage';
-import { createPrismaClient } from '../infrastructure/persistence/prisma';
-import { readPublication } from './publication-journal';
-import { readPublicationHistory } from './publication-journal';
-import { readPublicationDetails } from './publication-history';
-import { reviewPublication } from './publication-review';
+} from '../../../src/cms/published-storage';
+import { invalidatePublicPublication, publicInvalidationPath } from '../../../src/cms/public-publication-cache';
+import { completeSnapshot, storeSnapshotMedia } from '../../../src/cms/snapshot-storage';
+import { createPrismaClient } from '../../../src/infrastructure/persistence/prisma';
+import { readPublication, requestPublication, readPublicationHistory } from '../../../src/cms/publication-journal';
+import { readPublicationDetails } from '../../../src/cms/publication-history';
+import { reviewPublication } from '../../../src/cms/publication-review';
 import {
   publishedCollection,
   parseContentSnapshot,
@@ -25,9 +31,30 @@ import {
   changedPublicationFields,
   requiresProductCondition,
 } from '@blackbox/content-model';
-import { readStaffWorkspace, type StaffSnapshotCache } from './staff-workspace';
-import { selectPreviewContent, previewDestination } from './preview-selection';
-import { projectArtistReference, readRevisionContent, showLineupReferenceIssues } from './publication-projection';
+import { readStaffWorkspace, type StaffSnapshotCache } from '../../../src/cms/staff-workspace';
+import { selectPreviewContent, previewDestination } from '../../../src/cms/preview-selection';
+import {
+  projectArtistReference,
+  readRevisionContent,
+  showLineupReferenceIssues,
+} from '../../../src/cms/publication-projection';
+import { CmsRuntime } from '../../../src/cms-worker';
+
+const loadRuntime = vi.hoisted(() => vi.fn<() => EmDashRuntime>());
+vi.mock('emdash/middleware', () => ({
+  withEmDashRuntime: (callback: (runtime: EmDashRuntime) => unknown) => callback(loadRuntime()),
+}));
+vi.mock('cloudflare:workers', async (importOriginal) => ({
+  ...(await importOriginal<typeof CloudflareWorkers>()),
+  DurableObject: class {
+    constructor(
+      public ctx: unknown,
+      public env: unknown,
+    ) {}
+  },
+}));
+vi.mock('astro/fetch', () => ({ FetchState: vi.fn(), astro: vi.fn() }));
+vi.mock('@astrojs/cloudflare/fetch', () => ({ cf: vi.fn(), finalize: vi.fn() }));
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -495,7 +522,22 @@ test('Show draft rejects a Release by another Artist', async () => {
   ).toEqual(['lineup.0.release: Select a Release by this Artist.']);
 });
 
-beforeAll(() => applyD1Migrations(env.TEST_CMS_DB, env.TEST_CMS_MIGRATIONS));
+beforeAll(async () => {
+  await applyD1Migrations(env.TEST_CMS_DB, env.TEST_CMS_MIGRATIONS);
+  const native = createRequestScopedDb({
+    config: { binding: 'TEST_CMS_DB', session: 'primary-first' },
+    isAuthenticated: true,
+    isWrite: true,
+    cookies: { get: () => undefined, set: () => undefined },
+    url: new URL('http://127.0.0.1'),
+  });
+  if (!native) throw new Error('Native D1 adapter unavailable');
+  try {
+    await runMigrations(native.db);
+  } finally {
+    await native.db.destroy();
+  }
+});
 beforeEach(async () => {
   await env.TEST_CMS_DB.prepare('DELETE FROM _blackbox_publications').run();
   for (const environment of ['local', 'uat', 'prd'] as const)
@@ -593,6 +635,225 @@ async function setup(environment: PublicationEnvironment = 'local') {
   };
   return { deps, runtime, renderer, input, pointer, selection, cache };
 }
+
+test('returns the stale baseline reason on both CMS publication routes', async () => {
+  const { deps, input } = await setup();
+  loadRuntime.mockReturnValue(deps.runtime);
+  const storage = {
+    getAlarm: async () => null,
+    setAlarm: vi.fn(),
+    transaction: async (
+      callback: (transaction: Pick<DurableObjectTransaction, 'setAlarm' | 'getAlarm'>) => Promise<void>,
+    ): Promise<void> => callback(storage as unknown as DurableObjectTransaction),
+  };
+  const runtime = new CmsRuntime(
+    { storage } as unknown as DurableObjectState,
+    { ...env, CMS_DB: deps.db, MEDIA: deps.bucket, PUBLIC_SITE: deps.renderer } as unknown as ConstructorParameters<
+      typeof CmsRuntime
+    >[1],
+  );
+  const body = JSON.stringify({
+    id: input.id,
+    records: [{ collection: input.collection, recordId: input.recordId, expectedRevision: input.expectedRevision }],
+    baseline: 'd'.repeat(64),
+  });
+  for (const route of ['publication-review', 'content-publications']) {
+    const response = await runtime.fetch(
+      new Request(`http://127.0.0.1/_emdash/api/blackbox/${route}`, {
+        method: 'POST',
+        headers: { Origin: 'http://127.0.0.1', 'X-EmDash-Request': '1', 'Content-Type': 'application/json' },
+        body: route === 'publication-review' ? JSON.stringify({ ...JSON.parse(body), id: undefined }) : body,
+      }),
+    );
+    expect(response.status).toBe(409);
+    expect(response.headers.get('Content-Type')).toContain('application/problem+json');
+    expect(await response.json()).toMatchObject({
+      code: 'website_changed',
+      detail: 'The website changed. Review the latest comparison before publishing.',
+    });
+  }
+  expect(await readPublication(deps.db, 'local', input.id)).toBeNull();
+});
+
+function sendPublication(cms: CmsRuntime, path: string, body: string, origin = 'http://127.0.0.1') {
+  return cms.fetch(
+    new Request(`${origin}/_emdash/api/blackbox/${path}`, {
+      method: 'POST',
+      headers: { Origin: origin, 'X-EmDash-Request': '1', 'Content-Type': 'application/json' },
+      body,
+    }),
+  );
+}
+
+test('returns actionable publication errors before accepting a request', async () => {
+  const { deps, input } = await setup();
+  loadRuntime.mockReturnValue(deps.runtime);
+  const storage = { getAlarm: async () => null, setAlarm: vi.fn(), transaction: vi.fn() };
+  storage.transaction.mockImplementation((accept: (transaction: typeof storage) => Promise<void>) => accept(storage));
+  const cms = new CmsRuntime(
+    { storage } as unknown as DurableObjectState,
+    { ...env, CMS_DB: deps.db, MEDIA: deps.bucket, PUBLIC_SITE: deps.renderer } as unknown as ConstructorParameters<
+      typeof CmsRuntime
+    >[1],
+  );
+  await deps.bucket.delete(currentPublicationKey('local'));
+  const records = [
+    { collection: input.collection, recordId: input.recordId, expectedRevision: input.expectedRevision },
+  ];
+  const baseline = 'd'.repeat(64);
+  for (const [path, body] of [
+    ['publication-review', { records }],
+    ['content-publications', { id: input.id, records, baseline }],
+  ] as const) {
+    const forbidden = await sendPublication(cms, path, JSON.stringify(body), 'http://example.invalid');
+    expect(forbidden.status).toBe(403);
+    expect(await forbidden.json()).toMatchObject({
+      code: 'publication_forbidden',
+      detail: 'Sign in again to publish.',
+    });
+    const missing = await sendPublication(cms, path, JSON.stringify(body));
+    expect(missing.status).toBe(409);
+    expect(await missing.json()).toMatchObject({
+      code: 'publication_baseline_missing',
+      detail: 'A label administrator must set up the website before you can publish.',
+    });
+  }
+  const malformed = await sendPublication(cms, 'content-publications', '{');
+  expect(malformed.status).toBe(400);
+  expect(await malformed.json()).toMatchObject({ code: 'invalid_publication_request' });
+  expect(await readPublication(deps.db, 'local', input.id)).toBeNull();
+});
+
+async function setupDrain() {
+  const { deps, runtime, cache } = await setup();
+  const firstId = crypto.randomUUID();
+  const secondId = crypto.randomUUID();
+  const enqueue = (id: string, revisionId: string) =>
+    requestPublication(deps.db, {
+      id,
+      environment: 'local',
+      actorEmail: 'editor@example.com',
+      requestedRevision: revisionId,
+    });
+  const content = await runtime.handleContentGet();
+  const revision = await runtime.handleRevisionGet();
+  deps.runtime = {
+    ...runtime,
+    handleContentGet: async (_collection: string, id: string) => {
+      const revisionId = id === 'other' ? 'other-selected' : 'selected';
+      return {
+        ...content,
+        data: {
+          ...content.data,
+          item: { ...content.data.item, id, slug: id, liveRevisionId: revisionId, draftRevisionId: revisionId },
+        },
+      };
+    },
+    handleRevisionGet: async (id: string) => ({
+      ...revision,
+      data: { item: { ...revision.data.item, id, entryId: id === 'other-selected' ? 'other' : 'news' } },
+    }),
+  } as unknown as EmDashRuntime;
+  loadRuntime.mockReturnValue(deps.runtime);
+  const values = new Map<string, { jobId: string; retryAt: number }>();
+  const storage = {
+    get: async (key: string) => values.get(key),
+    put: async (key: string, value: { jobId: string; retryAt: number }) => void values.set(key, value),
+    delete: async (key: string) => values.delete(key),
+    setAlarm: vi.fn(),
+    getAlarm: async () => Date.now() + 5000,
+    deleteAlarm: vi.fn<() => Promise<void>>(),
+    transaction: async (
+      callback: (transaction: Pick<DurableObjectTransaction, 'setAlarm' | 'put'>) => Promise<void>,
+    ): Promise<void> => callback(storage as unknown as DurableObjectTransaction),
+  };
+  const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+  const createRuntime = () =>
+    new CmsRuntime(
+      { storage, waitUntil } as unknown as DurableObjectState,
+      { ...env, CMS_DB: deps.db, MEDIA: deps.bucket, PUBLIC_SITE: deps.renderer } as unknown as ConstructorParameters<
+        typeof CmsRuntime
+      >[1],
+    );
+  return { deps, cache, firstId, secondId, enqueue, values, storage, createRuntime, waitUntil };
+}
+
+test.each([false, true])('drains two queued jobs, respecting confirmation backoff (%s)', async (failConfirmation) => {
+  const { deps, cache, firstId, secondId, enqueue, values, storage, createRuntime } = await setupDrain();
+  await enqueue(firstId, 'selected');
+  await enqueue(secondId, 'other-selected');
+  if (failConfirmation) cache.purge.mockResolvedValueOnce({ success: false, errors: [] });
+  await createRuntime().alarm();
+  if (failConfirmation) {
+    const retry = values.get('publicationRetryAt')!;
+    expect(retry.jobId).toBe(firstId);
+    const { retryAt } = retry;
+    expect(retryAt).toBeGreaterThan(Date.now());
+    await createRuntime().alarm();
+    expect(storage.setAlarm).toHaveBeenLastCalledWith(retryAt);
+    expect(cache.purge).toHaveBeenCalledTimes(1);
+    expect((await readPublication(deps.db, 'local', secondId))?.status).toBe('pending');
+    values.set('publicationRetryAt', { ...retry, retryAt: Date.now() - 1 });
+    await createRuntime().alarm();
+  }
+  expect((await readPublication(deps.db, 'local', firstId))?.status).toBe('live');
+  expect((await readPublication(deps.db, 'local', secondId))?.status).toBe('live');
+  expect(storage.deleteAlarm).toHaveBeenCalledOnce();
+});
+
+test('ignores a future retry deadline for a different queue head', async () => {
+  const { deps, cache, firstId, secondId, enqueue, values, createRuntime } = await setupDrain();
+  await enqueue(secondId, 'other-selected');
+  values.set('publicationRetryAt', { jobId: firstId, retryAt: Date.now() + 60_000 });
+  await createRuntime().alarm();
+  expect((await readPublication(deps.db, 'local', secondId))?.status).toBe('live');
+  expect(values.has('publicationRetryAt')).toBe(false);
+  expect(cache.purge).toHaveBeenCalledOnce();
+});
+
+test.each([
+  [2000, '/__publication/validate'],
+  [10_000, publicInvalidationPath],
+] as const)('leaves the next job for the alarm after a %s ms publication step', async (elapsed, path) => {
+  const { deps, firstId, secondId, enqueue, storage, createRuntime } = await setupDrain();
+  await enqueue(firstId, 'selected');
+  await enqueue(secondId, 'other-selected');
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  const fetch = deps.renderer.fetch.bind(deps.renderer);
+  deps.renderer.fetch = (async (request: Request) => {
+    if (new URL(request.url).pathname === path) now.mockReturnValue(Date.now() + elapsed);
+    return fetch(request);
+  }) as Fetcher['fetch'];
+  await createRuntime().alarm();
+  expect((await readPublication(deps.db, 'local', firstId))?.status).toBe('live');
+  expect((await readPublication(deps.db, 'local', secondId))?.stage).toBeNull();
+  expect(storage.setAlarm).toHaveBeenLastCalledWith(Date.now() + 1000);
+});
+
+test('re-arms the alarm when submission wakes the drain during alarm deletion', async () => {
+  const { deps, cache, firstId, secondId, enqueue, storage, createRuntime, waitUntil } = await setupDrain();
+  await enqueue(firstId, 'selected');
+  const cms = createRuntime();
+  storage.deleteAlarm.mockImplementationOnce(async () => {
+    const submitted = await sendPublication(
+      cms,
+      'content-publications',
+      JSON.stringify({ id: secondId, collection: 'news', recordId: 'other', expectedRevision: 'version-1' }),
+    );
+    expect(submitted.status).toBe(202);
+  });
+  await cms.alarm();
+  expect(waitUntil).toHaveBeenCalledOnce();
+  await waitUntil.mock.calls[0]![0];
+  expect(cache.purge).toHaveBeenCalledOnce();
+  expect((await readPublication(deps.db, 'local', secondId))?.stage).toBe('queued');
+  expect(storage.setAlarm).toHaveBeenCalledTimes(2);
+  expect(storage.setAlarm.mock.lastCall?.[0]).toBeLessThan(storage.setAlarm.mock.calls[0]![0]);
+  await cms.alarm();
+  expect((await readPublication(deps.db, 'local', firstId))?.status).toBe('live');
+  expect((await readPublication(deps.db, 'local', secondId))?.status).toBe('live');
+  expect(cache.purge).toHaveBeenCalledTimes(2);
+});
 
 test.each(['uat', 'prd'] as const)(
   'confirms %s through the expected transport without Access credentials',
@@ -1487,12 +1748,12 @@ test('publishes selling-linked editorial details without changing price, stock o
     });
     expect(runtime.handleMediaGet).not.toHaveBeenCalled();
     // Distro publication first stores a cleared legacy group in the selected native revision.
-    await deps.db.batch([
-      deps.db.prepare('CREATE TABLE revisions (id TEXT PRIMARY KEY, collection TEXT, data TEXT)'),
-      deps.db.prepare(
-        `INSERT INTO revisions VALUES ('selected', 'distro', '{"title":"Reviewed distro title","group":null}')`,
-      ),
-    ]);
+    await deps.db
+      .prepare(
+        `INSERT INTO revisions (id, collection, entry_id, data)
+        VALUES ('selected', 'distro', 'news', '{"title":"Reviewed distro title","group":null}')`,
+      )
+      .run();
     await acceptSelectedPublication({ ...input, collection: 'distro' }, 'editor@example.com', deps);
     await processRuntimePublication(deps);
     expect((await readPublication(deps.db, 'local', input.id))?.status).toBe('live');
@@ -1508,7 +1769,7 @@ test('publishes selling-linked editorial details without changing price, stock o
       ]),
     ).toEqual(before);
   } finally {
-    await deps.db.prepare('DROP TABLE IF EXISTS revisions').run();
+    await deps.db.prepare("DELETE FROM revisions WHERE id = 'selected'").run();
     await db.variantStripeMapping.delete({ where: { variantId } });
     await db.stock.delete({ where: { variantId } });
     await db.storeItemOption.delete({ where: { variantId } });

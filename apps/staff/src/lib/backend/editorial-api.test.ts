@@ -7,12 +7,235 @@ import {
   editorialRequest,
   editorialSlug,
   editorialWriteData,
+  readStaffEntryChanges,
+  readStaffList,
+  readStaffPicker,
+  readStaffReviewCount,
+  readStaffTodo,
+  saveEditorialRecord,
+  saveStaffLinkOrder,
+  StaffLinkOrderError,
   staffThumbnailUrl,
   uploadArtwork,
   uploadArtworkFiles,
 } from './editorial-api';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('reads a page and collection total with closed website states', async () => {
+  const item = {
+    id: 'release-1',
+    slug: 'first',
+    updatedAt: '2026-12-07T12:00:00Z',
+    data: { title: 'Release' },
+    collection: 'releases',
+    acceptedRevisionId: null,
+    draftRevisionId: null,
+    liveRevisionId: null,
+    artistTitle: null,
+    priceDraft: null,
+    selling: null,
+    publicationState: 'checkNeeded',
+    orderRevision: null,
+  };
+  const data = { total: 3, items: [item], nextCursor: '["First","release-1"]' };
+  const fetcher = vi.fn(async () => Response.json({ success: true, data }));
+  vi.stubGlobal('fetch', fetcher);
+  const query = { collection: 'releases', q: 'a & b', cursor: data.nextCursor } as const;
+  await expect(readStaffList('https://staff.invalid', query)).resolves.toEqual(data);
+  expect(new URL(String(fetcher.mock.lastCall?.at(0))).searchParams).toEqual(new URLSearchParams(query));
+  const degraded = { ...data, items: [{ ...item, publicationState: 'checkUnknown' }] };
+  fetcher.mockResolvedValueOnce(Response.json({ success: true, data: degraded }));
+  await expect(readStaffList('https://staff.invalid', query)).resolves.toEqual(degraded);
+  for (const invalid of [
+    { ...data, total: 0 },
+    { ...data, counts: { draft: 1 } },
+    { ...data, items: [{ ...item, publicationState: 'unknown' }] },
+    { ...data, items: [{ ...item, needsCheck: true }] },
+    { ...data, items: [{ ...item, orderRevision: 'opaque' }] },
+  ]) {
+    fetcher.mockResolvedValueOnce(Response.json({ success: true, data: invalid }));
+    await expect(readStaffList('https://staff.invalid', query)).rejects.toThrow();
+  }
+});
+
+it('reads bounded picker choices and rejects payloads with list classification', async () => {
+  const data = {
+    items: [{ id: 'release-1', slug: 'first', data: { title: 'Release' }, artistTitle: null }],
+    nextCursor: 'release-1',
+  };
+  const fetcher = vi.fn(async () => Response.json({ success: true, data }));
+  vi.stubGlobal('fetch', fetcher);
+  const query = { collection: 'releases', q: 'a & b', limit: 25, cursor: 'release-0' } as const;
+  await expect(readStaffPicker('https://staff.invalid', query)).resolves.toEqual(data);
+  expect(new URL(String(fetcher.mock.lastCall?.at(0))).searchParams).toEqual(
+    new URLSearchParams({ view: 'picker', collection: 'releases', q: 'a & b', limit: '25', cursor: 'release-0' }),
+  );
+  fetcher.mockResolvedValueOnce(Response.json({ success: true, data: { ...data, counts: null } }));
+  await expect(readStaffPicker('https://staff.invalid', query)).rejects.toThrow('We could not read the result');
+});
+
+it('submits the entire link order once and exposes only known HTTP conflicts', async () => {
+  const input = { collection: 'socials' as const, entries: [{ id: 'social-2', expectedRevision: 'opaque' }] };
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ success: true, data: { changedIds: ['social-2'] } }));
+  vi.stubGlobal('fetch', fetcher);
+  await expect(saveStaffLinkOrder('https://staff.invalid', input)).resolves.toEqual({ changedIds: ['social-2'] });
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+    'https://staff.invalid/_emdash/api/blackbox/link-order',
+    expect.objectContaining({ method: 'PUT', body: JSON.stringify(input) }),
+  );
+  for (const [code, detail] of [
+    ['order_conflict', 'Reload the links before saving their order.'],
+    ['publication_in_progress', 'The website is updating. Try again when it finishes.'],
+  ]) {
+    fetcher.mockResolvedValueOnce(Response.json({ code, detail, type: `/problems/${code}` }, { status: 409 }));
+    const error = await saveStaffLinkOrder('https://staff.invalid', input).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(StaffLinkOrderError);
+    expect(error).toMatchObject({ status: 409, code, message: detail });
+  }
+  fetcher.mockResolvedValueOnce(
+    Response.json({ code: 'another_conflict', type: '/problems/another_conflict' }, { status: 409 }),
+  );
+  await expect(saveStaffLinkOrder('https://staff.invalid', input)).rejects.not.toBeInstanceOf(StaffLinkOrderError);
+  fetcher.mockResolvedValueOnce(Response.json({ success: true, data: { changedIds: ['other'] } }));
+  await expect(saveStaffLinkOrder('https://staff.invalid', input)).rejects.toThrow();
+});
+
+it('reads entry changes and rejects a field from another collection', async () => {
+  const value = { kind: 'published', changedFields: ['title', 'artist'], priceDraft: false };
+  const fetcher = vi.fn(async () => Response.json({ kind: 'ready', value }));
+  vi.stubGlobal('fetch', fetcher);
+
+  await expect(readStaffEntryChanges('https://staff.invalid', 'releases', 'release-1')).resolves.toEqual({
+    kind: 'ready',
+    value,
+  });
+  expect(fetcher).toHaveBeenLastCalledWith(
+    'https://staff.invalid/_emdash/api/blackbox/workspace?view=entry-changes&collection=releases&id=release-1',
+    expect.objectContaining({ method: 'GET', cache: 'no-store' }),
+  );
+  await expect(readStaffEntryChanges('https://staff.invalid', 'distro', 'distro-1')).rejects.toThrow(
+    'We could not read the result',
+  );
+});
+
+const todo = {
+  changes: {
+    kind: 'ready',
+    value: { count: { total: false, atLeast: 0 }, firstEntries: [] },
+  },
+  orders: {
+    kind: 'ready',
+    value: {
+      toShip: {
+        kind: 'ready',
+        count: { total: true, count: 1 },
+        oldest: { kind: 'known', paidAt: '2026-11-18T12:15:00.000Z' },
+      },
+      waitingForStock: { total: true, count: 0 },
+      needsReview: { total: false, atLeast: 2 },
+    },
+  },
+  checks: {
+    kind: 'ready',
+    value: {
+      kind: 'partial',
+      entries: [
+        {
+          entryId: 'news-1',
+          collection: 'news',
+          title: 'Latest news',
+          kind: 'website',
+          status: 'failed',
+          publicationId: '2d6d42da-79d9-4eb2-81af-60e93c0a682a',
+        },
+        {
+          entryId: 'release-1',
+          collection: 'releases',
+          title: 'New release',
+          kind: 'item',
+          status: 'needs_review',
+          variantId: 'variant_release_1',
+        },
+      ],
+    },
+  },
+  recentlyDone: {
+    kind: 'ready',
+    value: [
+      { kind: 'orders_shipped', finishedAt: '2026-12-07T13:00:00Z', orderCount: 2, shippingEmail: 'partly_delivered' },
+      {
+        kind: 'check_resolved',
+        finishedAt: '2026-12-07T12:00:00Z',
+        entry: { entryId: 'release-1', collection: 'releases', title: 'New release' },
+        outcome: 'published',
+      },
+      { kind: 'website_publication', finishedAt: '2026-12-07T11:00:00Z', entryCount: 1, action: 'publish' },
+    ],
+  },
+};
+
+it('reads the protected To do and count views with the same lower-bound count', async () => {
+  const count = { kind: 'ready', value: todo.changes.value.count };
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json(todo)).mockResolvedValueOnce(Response.json(count));
+  const signal = new AbortController().signal;
+  vi.stubGlobal('fetch', fetch);
+  expect(await readStaffTodo('https://staff.invalid', signal)).toEqual(todo);
+  expect(await readStaffReviewCount('https://staff.invalid', signal)).toEqual(count);
+  for (const [index, view] of ['todo', 'review-count'].entries()) {
+    expect(fetch).toHaveBeenNthCalledWith(
+      index + 1,
+      `https://staff.invalid/_emdash/api/blackbox/workspace?view=${view}`,
+      {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'X-EmDash-Request': '1' },
+        signal,
+        body: null,
+      },
+    );
+  }
+});
+
+it('rejects invalid counts, timestamps, identities and extra fields in workspace responses', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const invalidTodo = [
+    { ...todo, unexpected: true },
+    { ...todo, orders: { kind: 'unavailable', value: todo.orders.value } },
+    ...[
+      Array(6).fill(todo.recentlyDone.value[0]),
+      [{ ...todo.recentlyDone.value[0], shippingEmail: 'unknown' }],
+      [{ ...todo.recentlyDone.value[0], kind: 'order_reviewed' }],
+    ].map((value) => ({ ...todo, recentlyDone: { kind: 'ready', value } })),
+    ...[
+      { ...todo.orders.value.toShip, count: { total: true, count: 0 } },
+      { ...todo.orders.value.toShip, oldest: { kind: 'known', paidAt: '2026-02-31T12:15:00Z' } },
+      { ...todo.orders.value.toShip, oldest: { kind: 'known', paidAt: '2026-11-18T12:15:00' } },
+    ].map((toShip) => ({ ...todo, orders: { ...todo.orders, value: { ...todo.orders.value, toShip } } })),
+    ...[
+      { ...todo.checks.value.entries[0], entryId: '../edit' },
+      { ...todo.checks.value.entries[0], status: 'needs_review' },
+      { ...todo.checks.value.entries[0], publicationId: 'missing' },
+      { ...todo.checks.value.entries[1], collection: 'artists' },
+      { ...todo.checks.value.entries[1], variantId: 'release-1' },
+    ].map((entry) => ({ ...todo, checks: { ...todo.checks, value: { ...todo.checks.value, entries: [entry] } } })),
+  ];
+  for (const payload of invalidTodo) {
+    fetch.mockResolvedValueOnce(Response.json(payload));
+    await expect(readStaffTodo('')).rejects.toThrow('We could not read the result.');
+  }
+  for (const value of [
+    { total: true, count: 0, atLeast: 0 },
+    { total: false, atLeast: -1 },
+    { total: true, count: 0.5 },
+    { total: true, count: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    fetch.mockResolvedValueOnce(Response.json({ kind: 'ready', value }));
+    await expect(readStaffReviewCount('')).rejects.toThrow('We could not read the result.');
+  }
+});
 
 it('reads catalog availability through the authenticated private blackbox endpoint', async () => {
   const data = {
@@ -201,6 +424,29 @@ it('sends the exact saved revision and surfaces a stale save without retrying a 
     ),
   ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('Your text is still here') });
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('refuses an unawaited command instead of sending an empty save', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const command = Promise.resolve({ _rev: '1', data: { title: 'Immediate publication' } });
+  await expect(editorialRequest('', 'content/artists/artists-1', command, 'PUT')).rejects.toThrow(
+    'Await the request body',
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('saves a record over its loaded revision', async () => {
+  const fetch = vi.fn(async () => Response.json({ success: true, data: { item: {}, _rev: '2' } }));
+  vi.stubGlobal('fetch', fetch);
+  await saveEditorialRecord('', 'artists', { id: 'artists-1', revision: '1', data: { title: 'Changed' } });
+  expect(fetch).toHaveBeenCalledWith(
+    '/_emdash/api/content/artists/artists-1',
+    expect.objectContaining({ method: 'PUT', body: JSON.stringify({ _rev: '1', data: { title: 'Changed' } }) }),
+  );
+  expect(() => saveEditorialRecord('', 'artists', { id: 'artists-1', revision: '', data: {} })).toThrow(
+    'Load the saved version',
+  );
 });
 
 it('prefers local problem details and ignores foreign problem documents', async () => {

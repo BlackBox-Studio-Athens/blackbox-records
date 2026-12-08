@@ -28,6 +28,7 @@
         "./publication-history-events.ts",
         "./staff-navigation.ts",
         "./staff-query.ts",
+        "./staff-todo-query.ts",
         "./use-draft-autosave.ts",
         "./unpublished-changes.ts"
       ],
