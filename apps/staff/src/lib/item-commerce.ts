@@ -223,13 +223,15 @@ export type ItemPublicationStatus = 'live' | 'pending' | 'failed' | 'needs_revie
 const itemPublicationKey = (base: string, variantId: string) => `blackbox-item-publication:${base}:${variantId}`;
 
 // Checkout projection plus website publication through the existing item publication command.
+// `supersede` names a stopped shop update that the member chose to replace with Publish again.
 export async function startItemPublication(
   base: string,
   api: Pick<StockApi, 'readPublication' | 'publishItem'>,
   variantId: string,
+  supersede?: { operationId: string },
 ): Promise<ItemPublicationStatus> {
   const detail = await api.readPublication(variantId);
-  if (detail.operationStatus === 'needs_review') return 'needs_review';
+  if (detail.operationStatus === 'needs_review' && !supersede) return 'needs_review';
   const key = itemPublicationKey(base, variantId);
   let saved: CatalogItemPublishCommand | null;
   try {
@@ -237,15 +239,20 @@ export async function startItemPublication(
   } catch {
     saved = null;
   }
-  const command = detail.pending ??
-    saved ?? {
-      operationId: crypto.randomUUID(),
-      expectedRevision: detail.expectedRevision,
-      cmsRevision: detail.cmsRevision,
-      // Matches the server's retained form, so a resend has the same fingerprint.
-      confirmLivePublication: detail.requiresLiveConfirmation,
-      retryPublication: false,
-    };
+  const created: CatalogItemPublishCommand = {
+    operationId: crypto.randomUUID(),
+    expectedRevision: detail.expectedRevision,
+    cmsRevision: detail.cmsRevision,
+    // Matches the server's retained form, so a resend has the same fingerprint.
+    confirmLivePublication: detail.requiresLiveConfirmation,
+    retryPublication: false,
+    ...(supersede ? { supersede } : {}),
+  };
+  // A replacement resends only a command that already replaces this stopped update, never the stopped one.
+  const command = supersede
+    ? ([detail.pending, saved].find((retained) => retained?.supersede?.operationId === supersede.operationId) ??
+      created)
+    : (detail.pending ?? saved ?? created);
   try {
     localStorage.setItem(key, JSON.stringify(command));
   } catch {

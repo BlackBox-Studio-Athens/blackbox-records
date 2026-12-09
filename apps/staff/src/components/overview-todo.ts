@@ -179,7 +179,8 @@ export function doneText(item: RecentlyDoneItem): string {
         ? `${item.entryCount} ${item.entryCount === 1 ? 'change' : 'changes'} on the website`
         : `${item.entryCount} ${item.entryCount === 1 ? 'entry' : 'entries'} taken off the website`;
     case 'check_resolved':
-      return `${item.entry.title} checked · On the website`;
+      // Verified means the website and shop already matched; Publish again replaced a stopped update.
+      return `${item.entry.title} ${item.outcome === 'published_again' ? 'published again' : 'checked'} · On the website`;
     case 'orders_shipped':
       return `${item.orderCount} ${item.orderCount === 1 ? 'order' : 'orders'} marked shipped · ${
         item.shippingEmail === 'delivered'

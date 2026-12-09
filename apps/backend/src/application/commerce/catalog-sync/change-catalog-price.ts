@@ -78,7 +78,7 @@ type PriceReadDependencies = {
   gateway: Pick<StripeCatalogGateway, 'retrieveDefaultPrice'>;
 };
 
-async function verifyCatalogPrice(
+export async function verifyCatalogPrice(
   deps: PriceReadDependencies,
   item: StoreItemOptionRecord,
   record: RuntimeCatalogRecord,

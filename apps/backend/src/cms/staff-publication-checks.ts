@@ -2,6 +2,7 @@ import { isCmsCollection, type CmsCollection, type ContentSnapshot } from '@blac
 import { ContentRepository } from 'emdash';
 import type { EmDashRuntime } from 'emdash/middleware';
 import { z } from 'zod';
+import { catalogOperationSafeReasonSchema } from '../infrastructure/persistence/prisma';
 import {
   readRecentlyCompletedStaffItemPublications,
   readUnresolvedStaffItemPublications,
@@ -18,7 +19,12 @@ import type { PublicationEnvironment } from './published-storage';
 type Entry<C extends CmsCollection = CmsCollection> = { entryId: string; collection: C; title: string };
 type RecentlyDoneItem =
   | { kind: 'website_publication'; finishedAt: string; entryCount: number; action: 'publish' | 'withdraw' }
-  | { kind: 'check_resolved'; finishedAt: string; entry: Entry; outcome: 'published' | 'website_confirmed' }
+  | {
+      kind: 'check_resolved';
+      finishedAt: string;
+      entry: Entry;
+      outcome: 'published' | 'verified' | 'published_again' | 'website_confirmed';
+    }
   | {
       kind: 'orders_shipped';
       finishedAt: string;
@@ -28,11 +34,17 @@ type RecentlyDoneItem =
 type RecentlyShipped = Extract<RecentlyDoneItem, { kind: 'orders_shipped' }>;
 type Check =
   | (Entry & { kind: 'website'; status: 'pending' | 'failed'; publicationId: string })
-  | (Entry<'releases' | 'distro'> & { kind: 'item'; status: 'pending' | 'failed' | 'needs_review'; variantId: string });
+  | (Entry<'releases' | 'distro'> & {
+      kind: 'item';
+      status: 'pending' | 'failed' | 'needs_review';
+      variantId: string;
+      operationId?: string;
+      reason?: z.infer<typeof catalogOperationSafeReasonSchema>;
+    });
 type Target = { collection: CmsCollection; recordId: string; revisionId: string; title?: string };
 const identity = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const variantIdentity = z.string().regex(/^variant_[A-Za-z0-9_-]+$/);
-const publicationIdentity = z.uuid();
+const uuid = z.uuid();
 const targetSchema = z.object({
   collection: z.custom<CmsCollection>((value) => typeof value === 'string' && isCmsCollection(value)),
   recordId: identity,
@@ -117,7 +129,7 @@ export async function readStaffRecentlyDone(deps: {
       kind: 'check_resolved',
       finishedAt: new Date(check.finishedAt).toISOString(),
       entry: { entryId, collection, title },
-      outcome: 'published',
+      outcome: check.outcome,
     });
   }
   return recent.sort((left, right) => right.finishedAt.localeCompare(left.finishedAt)).slice(0, limit);
@@ -209,7 +221,7 @@ export async function readStaffPublicationChecks(deps: {
   const sorted = [...byId.values()].sort((a, b) => b.requestedAt - a.requestedAt);
   for (const receipt of sorted.filter(({ status }) => status === 'live')) {
     const intent = intents.get(receipt.id);
-    if (!intent || !publicationIdentity.safeParse(receipt.id).success) {
+    if (!intent || !uuid.safeParse(receipt.id).success) {
       latestUnknownLive = Math.max(latestUnknownLive, receipt.requestedAt);
       continue;
     }
@@ -221,7 +233,7 @@ export async function readStaffPublicationChecks(deps: {
   for (const receipt of sorted) {
     if (receipt.status === 'live') continue;
     const intent = intents.get(receipt.id);
-    if (!intent || !publicationIdentity.safeParse(receipt.id).success) {
+    if (!intent || !uuid.safeParse(receipt.id).success) {
       partial = true;
       continue;
     }
@@ -320,13 +332,18 @@ export async function readStaffPublicationChecks(deps: {
       partial = true;
       continue;
     }
+    const needsReview = item.status === 'needs_review';
+    const reason = needsReview ? catalogOperationSafeReasonSchema.safeParse(item.safeReason).data : undefined;
+    const operationId = needsReview ? uuid.safeParse(item.id).data : undefined;
     entries.push({
       kind: 'item',
-      status: item.status === 'needs_review' ? 'needs_review' : candidate.failed ? 'failed' : 'pending',
+      status: needsReview ? 'needs_review' : candidate.failed ? 'failed' : 'pending',
       variantId: item.variantId,
       entryId,
       collection,
       title,
+      ...(operationId ? { operationId } : {}),
+      ...(reason ? { reason } : {}),
     });
     if (item.publicationId) coalesced.add(`${item.publicationId}:${entryKey(collection, entryId)}`);
   }

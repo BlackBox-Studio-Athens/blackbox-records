@@ -2798,6 +2798,19 @@
                   "retryPublication": {
                     "type": "boolean",
                     "default": false
+                  },
+                  "supersede": {
+                    "type": "object",
+                    "properties": {
+                      "operationId": {
+                        "type": "string",
+                        "format": "uuid"
+                      }
+                    },
+                    "required": [
+                      "operationId"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -2918,6 +2931,19 @@
                   "retryPublication": {
                     "type": "boolean",
                     "default": false
+                  },
+                  "supersede": {
+                    "type": "object",
+                    "properties": {
+                      "operationId": {
+                        "type": "string",
+                        "format": "uuid"
+                      }
+                    },
+                    "required": [
+                      "operationId"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -3039,6 +3065,19 @@
                   "retryPublication": {
                     "type": "boolean",
                     "default": false
+                  },
+                  "supersede": {
+                    "type": "object",
+                    "properties": {
+                      "operationId": {
+                        "type": "string",
+                        "format": "uuid"
+                      }
+                    },
+                    "required": [
+                      "operationId"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -3157,6 +3196,79 @@
           "operationId",
           "variantId",
           "status"
+        ],
+        "additionalProperties": false
+      },
+      "CatalogItemPublicationVerifyResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "verified"
+                ]
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "needs_review"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "provider_outcome_unknown",
+                  "identity_conflict",
+                  "revision_conflict",
+                  null
+                ]
+              },
+              "difference": {
+                "type": "string",
+                "enum": [
+                  "website_not_live",
+                  "revision_differs",
+                  "catalog_withheld",
+                  "catalog_differs",
+                  "stripe_differs",
+                  "stripe_unreachable",
+                  "operation_changed"
+                ]
+              }
+            },
+            "required": [
+              "outcome",
+              "reason",
+              "difference"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "CatalogItemPublicationVerifyRequest": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "operationId"
         ],
         "additionalProperties": false
       },
@@ -4225,6 +4337,719 @@
           "data"
         ],
         "additionalProperties": false
+      },
+      "StaffTodoResponse": {
+        "type": "object",
+        "properties": {
+          "changes": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "ready"
+                    ]
+                  },
+                  "value": {
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "count"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "atLeast"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "firstEntries": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "entryId": {
+                              "type": "string"
+                            },
+                            "collection": {
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "entryId",
+                            "collection",
+                            "title"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "count",
+                      "firstEntries"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "unavailable"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "orders": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "ready"
+                    ]
+                  },
+                  "value": {
+                    "type": "object",
+                    "properties": {
+                      "toShip": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "empty"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "unconfirmed"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "ready"
+                                ]
+                              },
+                              "count": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "total": {
+                                        "type": "boolean",
+                                        "enum": [
+                                          true
+                                        ]
+                                      },
+                                      "count": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "total",
+                                      "count"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "total": {
+                                        "type": "boolean",
+                                        "enum": [
+                                          false
+                                        ]
+                                      },
+                                      "atLeast": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "total",
+                                      "atLeast"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              },
+                              "oldest": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "known"
+                                        ]
+                                      },
+                                      "paidAt": {
+                                        "type": "string",
+                                        "format": "date-time"
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "paidAt"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "unknown"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "kind"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "count",
+                              "oldest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "waitingForStock": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "count"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "atLeast"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "needsReview": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "count"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "atLeast"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "toShip",
+                      "waitingForStock",
+                      "needsReview"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "unavailable"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "checks": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "ready"
+                    ]
+                  },
+                  "value": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "complete",
+                          "partial"
+                        ]
+                      },
+                      "entries": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/StaffTodoCheck"
+                        }
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "entries"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "unavailable"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "recentlyDone": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "ready"
+                    ]
+                  },
+                  "value": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/StaffRecentlyDoneItem"
+                    }
+                  }
+                },
+                "required": [
+                  "kind",
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "unavailable"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "changes",
+          "orders",
+          "checks",
+          "recentlyDone"
+        ],
+        "additionalProperties": false
+      },
+      "StaffTodoCheck": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "collection": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "website"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "failed"
+                ]
+              },
+              "publicationId": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "required": [
+              "entryId",
+              "collection",
+              "title",
+              "kind",
+              "status",
+              "publicationId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "collection": {
+                "type": "string",
+                "enum": [
+                  "releases",
+                  "distro"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "item"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "failed",
+                  "needs_review"
+                ]
+              },
+              "variantId": {
+                "type": "string"
+              },
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "provider_outcome_unknown",
+                  "identity_conflict",
+                  "revision_conflict"
+                ]
+              }
+            },
+            "required": [
+              "entryId",
+              "collection",
+              "title",
+              "kind",
+              "status",
+              "variantId"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "StaffRecentlyDoneItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "website_publication"
+                ]
+              },
+              "finishedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "entryCount": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "publish",
+                  "withdraw"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "finishedAt",
+              "entryCount",
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "check_resolved"
+                ]
+              },
+              "finishedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "entry": {
+                "type": "object",
+                "properties": {
+                  "entryId": {
+                    "type": "string"
+                  },
+                  "collection": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "entryId",
+                  "collection",
+                  "title"
+                ],
+                "additionalProperties": false
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "published",
+                  "verified",
+                  "published_again",
+                  "website_confirmed"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "finishedAt",
+              "entry",
+              "outcome"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "orders_shipped"
+                ]
+              },
+              "finishedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "orderCount": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "shippingEmail": {
+                "type": "string",
+                "enum": [
+                  "delivered",
+                  "partly_delivered",
+                  "not_delivered"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "finishedAt",
+              "orderCount",
+              "shippingEmail"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "parameters": {}
@@ -6974,6 +7799,19 @@
                   "retryPublication": {
                     "type": "boolean",
                     "default": false
+                  },
+                  "supersede": {
+                    "type": "object",
+                    "properties": {
+                      "operationId": {
+                        "type": "string",
+                        "format": "uuid"
+                      }
+                    },
+                    "required": [
+                      "operationId"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -7050,20 +7888,129 @@
         }
       }
     },
+    "/api/internal/variants/{variantId}/publication/verify": {
+      "post": {
+        "operationId": "verifyCatalogItemPublication",
+        "tags": [
+          "Internal catalog"
+        ],
+        "summary": "Verify and resolve a parked item publication against live state.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^variant_[A-Za-z0-9_-]+$"
+            },
+            "required": true,
+            "name": "variantId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "origin",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "x-blackbox-request",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogItemPublicationVerifyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verification outcome.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogItemPublicationVerifyResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Same-origin operator request required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Item or content requires review.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Publication unavailable. Retry the retained operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/_emdash/api/blackbox/workspace": {
       "get": {
         "operationId": "readStaffWorkspace",
         "tags": [
           "Staff workspace"
         ],
-        "description": "Select a record by collection and ID, or list saved changes with the optional changes filters.",
+        "description": "Read a record, a page of saved changes, or the To do overview.",
         "parameters": [
           {
             "schema": {
               "type": "string",
               "enum": [
                 "record",
-                "changes"
+                "changes",
+                "todo"
               ]
             },
             "required": true,
@@ -7137,7 +8084,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A saved record with its editor state, or one page of Review changes.",
+            "description": "Record detail, a page of Review changes, or the To do overview.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7147,6 +8094,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/StaffReviewChangesResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StaffTodoResponse"
                     }
                   ]
                 }

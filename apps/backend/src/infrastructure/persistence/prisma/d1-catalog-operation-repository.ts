@@ -5,6 +5,7 @@ import {
   type CatalogOperation,
   type CatalogOperationInput,
   type CatalogOperationResults,
+  type CatalogOperationSafeReason,
   type CatalogOperationStep,
   type StoreOfferSnapshotState,
   type StoreItemOptionRecord,
@@ -42,7 +43,11 @@ const map = (row: Row): CatalogOperation => ({
 export class D1CatalogOperationRepository {
   public constructor(private readonly db: D1Database) {}
 
-  public async begin(input: CatalogOperationInput, accepted: CatalogOperationResults = {}): Promise<CatalogOperation> {
+  public async begin(
+    input: CatalogOperationInput,
+    accepted: CatalogOperationResults = {},
+    supersede?: { operationId: string },
+  ): Promise<CatalogOperation> {
     const value = catalogOperationInputSchema.parse(input);
     const retained = await this.find(value.id);
     if (retained) {
@@ -60,9 +65,12 @@ export class D1CatalogOperationRepository {
         !results.sourceFingerprint)
     )
       throw new CatalogOperationConflictError('Initial pricing requires reviewed input.');
-    await this.db
-      .prepare(
-        `INSERT INTO "CatalogOperation"
+    if (supersede) {
+      await this.beginSupersedingPublication(value, supersede.operationId, results.cmsRevision);
+    } else
+      await this.db
+        .prepare(
+          `INSERT INTO "CatalogOperation"
       (id, kind, inputFingerprint, actorEmail, variantId, expectedRevision, results)
       SELECT ?, ?, ?, ?, ?, ?, ? WHERE
         (EXISTS (SELECT 1 FROM "StoreItemOption" WHERE variantId = ? AND catalogRevision = ?)
@@ -71,25 +79,25 @@ export class D1CatalogOperationRepository {
           AND NOT EXISTS (SELECT 1 FROM "VariantStripeMapping" WHERE variantId = ?))))
         OR (? = 'item_setup' AND ? = 0 AND NOT EXISTS (SELECT 1 FROM "StoreItemOption" WHERE variantId = ?))
       ON CONFLICT DO NOTHING`,
-      )
-      .bind(
-        value.id,
-        value.kind,
-        value.inputFingerprint,
-        value.actorEmail,
-        value.variantId,
-        value.expectedRevision,
-        JSON.stringify(results),
-        value.variantId,
-        value.expectedRevision,
-        value.kind,
-        value.variantId,
-        value.variantId,
-        value.kind,
-        value.expectedRevision,
-        value.variantId,
-      )
-      .run();
+        )
+        .bind(
+          value.id,
+          value.kind,
+          value.inputFingerprint,
+          value.actorEmail,
+          value.variantId,
+          value.expectedRevision,
+          JSON.stringify(results),
+          value.variantId,
+          value.expectedRevision,
+          value.kind,
+          value.variantId,
+          value.variantId,
+          value.kind,
+          value.expectedRevision,
+          value.variantId,
+        )
+        .run();
     const existing = await this.find(value.id);
     if (
       !existing ||
@@ -100,6 +108,48 @@ export class D1CatalogOperationRepository {
       );
     }
     return existing;
+  }
+
+  private async beginSupersedingPublication(value: CatalogOperationInput, previousId: string, cmsRevision?: string) {
+    if (value.kind !== 'item_publish' || value.id === previousId)
+      throw new CatalogOperationConflictError('A replacement requires a new item publication identity.');
+    const timestamp = new Date().toISOString();
+    const results = catalogOperationResultsSchema.parse({ supersedesOperationId: previousId, cmsRevision });
+    await this.db.batch([
+      this.db
+        .prepare(
+          `UPDATE "CatalogOperation" SET status = 'completed', step = 'completed', updatedAt = ?,
+        results = json_set(results, '$.outcome', 'superseded', '$.resolvedAt', ?,
+          '$.safeReason', safeReason, '$.supersededByOperationId', ?, '$.supersededStep', step)
+        WHERE id = ? AND kind = 'item_publish' AND status = 'needs_review' AND variantId = ?
+        AND NOT EXISTS (SELECT 1 FROM "CatalogOperation" WHERE id = ?)
+        AND EXISTS (SELECT 1 FROM "StoreItemOption" WHERE variantId = ? AND catalogRevision = ?
+          AND catalogAvailability <> 'retired')`,
+        )
+        .bind(
+          timestamp,
+          timestamp,
+          value.id,
+          previousId,
+          value.variantId,
+          value.id,
+          value.variantId,
+          value.expectedRevision,
+        ),
+      this.db
+        .prepare(
+          `INSERT INTO "CatalogOperation" (id, kind, inputFingerprint, actorEmail, variantId, expectedRevision, results)
+        SELECT ?, 'item_publish', ?, ?, ?, ?, ? WHERE changes() = 1`,
+        )
+        .bind(
+          value.id,
+          value.inputFingerprint,
+          value.actorEmail,
+          value.variantId,
+          value.expectedRevision,
+          JSON.stringify(results),
+        ),
+    ]);
   }
 
   public async find(id: string): Promise<CatalogOperation | null> {
@@ -617,6 +667,61 @@ export class D1CatalogOperationRepository {
     return result[0].meta.changes === 1;
   }
 
+  public async closeVerifiedItemPublication(
+    operation: CatalogOperation,
+    catalog: RuntimeCatalogRecord,
+    snapshotSha256: string,
+    now = new Date(),
+  ): Promise<boolean> {
+    const resolvedAt = now.toISOString();
+    const results = catalogOperationResultsSchema.parse({
+      ...operation.results,
+      outcome: 'verified',
+      safeReason: operation.safeReason,
+      resolvedAt,
+      snapshotSha256,
+    });
+    const result = await this.db
+      .prepare(
+        `UPDATE "CatalogOperation" SET status = 'completed', step = 'completed', updatedAt = ?, results = ?
+        WHERE id = ? AND kind = 'item_publish' AND status = 'needs_review' AND step = ?
+        AND variantId = ? AND expectedRevision = ? AND inputFingerprint = ? AND actorEmail = ? AND safeReason IS ?
+        AND json_extract(results, '$.publicationId') = ? AND json_extract(results, '$.publishedRevisionId') = ?
+        AND EXISTS (SELECT 1 FROM "StoreItemOption" WHERE variantId = ? AND catalogRevision = ?
+          AND catalogAvailability = 'published' AND cmsSourceId = ? AND sourceKind = ? AND sourceId = ?
+          AND storeItemSlug = ? AND priceKind IS ? AND itemType IS ? AND json(productProjection) = json(?))
+        AND EXISTS (SELECT 1 FROM "VariantStripeMapping" WHERE variantId = ?
+          AND stripeProductId = ? AND stripePriceId = ?)`,
+      )
+      .bind(
+        resolvedAt,
+        JSON.stringify(results),
+        operation.id,
+        operation.step,
+        operation.variantId,
+        operation.expectedRevision,
+        operation.inputFingerprint,
+        operation.actorEmail,
+        operation.safeReason,
+        results.publicationId,
+        results.publishedRevisionId,
+        catalog.variantId,
+        catalog.catalogRevision,
+        catalog.cmsSourceId,
+        catalog.sourceKind,
+        catalog.sourceId,
+        catalog.storeItemSlug,
+        catalog.priceKind,
+        catalog.itemType,
+        JSON.stringify(catalog.productProjection),
+        catalog.variantId,
+        results.stripeProductId,
+        results.stripePriceId,
+      )
+      .run();
+    return result.meta.changes === 1;
+  }
+
   public async advance(
     operation: CatalogOperation,
     nextStep: CatalogOperationStep,
@@ -660,7 +765,7 @@ export class D1CatalogOperationRepository {
 
   public async markNeedsReview(
     operation: CatalogOperation,
-    reason: 'provider_outcome_unknown' | 'identity_conflict' | 'revision_conflict',
+    reason: CatalogOperationSafeReason,
     now = new Date(),
   ): Promise<boolean> {
     const result = await this.db

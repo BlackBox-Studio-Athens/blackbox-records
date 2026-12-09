@@ -115,6 +115,24 @@ function storeSidebarCollapsed(collapsed: boolean) {
 
 type NewMenu = typeof NewMenuComponent;
 const loadNewMenu = () => import('./NewMenu').then((module) => module.default);
+
+/**
+ * Loads the New menu once. Approaching the button only warms the load; only an open request shows the menu,
+ * so the button is never swapped between a press and its click.
+ */
+export function newMenuLoader<M>(load: () => Promise<M>, show: (menu: M) => void) {
+  let loading: Promise<M> | null = null;
+  const start = () =>
+    (loading ??= load().catch((error: unknown) => {
+      loading = null;
+      throw error;
+    }));
+  return {
+    warm: () => void start().catch(() => undefined),
+    open: () => void start().then(show, () => undefined),
+  };
+}
+
 // The keys that open a Radix menu from its trigger.
 const newMenuKeys = new Set(['Enter', ' ', 'ArrowDown']);
 
@@ -177,9 +195,22 @@ export default function StaffShell({
   const [flippedGroups, setFlippedGroups] = useState<ReadonlySet<PlaceGroup>>(new Set());
   const [shortcut, setShortcut] = useState({ label: 'Ctrl K', keys: 'Control+K' });
   const [newMenu, setNewMenu] = useState<{ Menu: NewMenu; entry: NewMenuEntry } | null>(null);
-  const newMenuLoading = useRef(false);
   const newMenuOpening = useRef<'closed' | 'pointer' | 'key'>('closed');
   const newButton = useRef<HTMLButtonElement | null>(null);
+  // The menu replaces the eager button, which keeps focus and the first opening request.
+  const [newMenuLoad] = useState(() =>
+    newMenuLoader(loadNewMenu, (Menu) => {
+      const opening = newMenuOpening.current;
+      // An open menu takes focus itself; a closed one keeps it on the button.
+      const entry: NewMenuEntry =
+        opening === 'key'
+          ? 'first-choice'
+          : opening === 'closed' && document.activeElement === newButton.current
+            ? 'trigger'
+            : 'none';
+      setNewMenu((shown) => shown ?? { Menu, entry });
+    }),
+  );
   const wide = useMediaQuery('(min-width: 1024px)', true);
   // Short desktop windows fold the sidebar groups; the phone drawer scrolls instead.
   const shortWindow = useMediaQuery('(max-height: 859px) and (min-width: 768px)', false);
@@ -363,32 +394,10 @@ export default function StaffShell({
     </SidebarMenuItem>
   );
 
-  /** Loads the New menu once; it replaces the eager button, which keeps focus and any opening request. */
-  function prepareNewMenu() {
-    if (newMenuLoading.current) return;
-    newMenuLoading.current = true;
-    loadNewMenu().then(
-      (Menu) => {
-        const opening = newMenuOpening.current;
-        // An open menu takes focus itself; a closed one keeps it on the button.
-        const entry: NewMenuEntry =
-          opening === 'key'
-            ? 'first-choice'
-            : opening === 'closed' && document.activeElement === newButton.current
-              ? 'trigger'
-              : 'none';
-        setNewMenu({ Menu, entry });
-      },
-      () => {
-        newMenuLoading.current = false;
-      },
-    );
-  }
-
   function openNewMenu(byKey: boolean) {
     // Space still clicks after its key opened the menu; the first request decides the focus.
     if (newMenuOpening.current === 'closed') newMenuOpening.current = byKey ? 'key' : 'pointer';
-    prepareNewMenu();
+    newMenuLoad.open();
     setOverlay({ kind: 'new' });
   }
 
@@ -608,8 +617,8 @@ export default function StaffShell({
                 className="staff-new"
                 aria-haspopup="menu"
                 aria-expanded={overlay.kind === 'new'}
-                onPointerEnter={prepareNewMenu}
-                onFocus={prepareNewMenu}
+                onPointerEnter={newMenuLoad.warm}
+                onFocus={newMenuLoad.warm}
                 onClick={() => openNewMenu(false)}
                 onKeyDown={newButtonKey}
               >

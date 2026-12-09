@@ -277,6 +277,47 @@ test('an item publication that requested no website update ends as failed instea
   ).resolves.toBe('pending');
 });
 
+test('Publish again replaces the stopped update with a new command and never resends the stopped one', async () => {
+  const stopped = {
+    operationId: '6f1c1d3e-9a51-4c43-9a51-7d4b0c2f8e11',
+    expectedRevision: 2,
+    cmsRevision: 'rev',
+    confirmLivePublication: false,
+    retryPublication: false,
+  };
+  const detail = {
+    expectedRevision: 3,
+    cmsRevision: 'rev-2',
+    requiresLiveConfirmation: false,
+    availability: 'published',
+    operationStatus: 'needs_review',
+    publicationStatus: null,
+    pending: stopped,
+  };
+  const api = {
+    readPublication: vi.fn(async () => detail),
+    publishItem: vi.fn(async (_variant: string, body: { operationId: string }) => ({
+      operationId: body.operationId,
+      variantId: 'variant',
+      status: 'completed',
+    })),
+  };
+  // This device once saved the stopped command; a replacement must not resend it.
+  const saved = new Map([['blackbox-item-publication::variant', JSON.stringify(stopped)]]);
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => saved.set(key, value),
+    removeItem: (key: string) => saved.delete(key),
+  });
+  await expect(startItemPublication('', api as never, 'variant')).resolves.toBe('needs_review');
+  expect(api.publishItem).not.toHaveBeenCalled();
+  const supersede = { operationId: stopped.operationId };
+  await expect(startItemPublication('', api as never, 'variant', supersede)).resolves.toBe('live');
+  const [, body] = api.publishItem.mock.calls[0]!;
+  expect(body).toMatchObject({ expectedRevision: 3, cmsRevision: 'rev-2', supersede });
+  expect(body.operationId).not.toBe(stopped.operationId);
+});
+
 test('accepts only keystrokes that can still become a valid EUR amount', () => {
   // Amounts beyond the price range stay readable, so MoneyInput keeps showing them.
   expect([centsOf(''), centsOf('12,5'), centsOf('1234567.00'), centsOf('abc')]).toEqual([null, 1250, 123456700, null]);

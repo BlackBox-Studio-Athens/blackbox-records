@@ -19,6 +19,12 @@ export const catalogOperationInputSchema = z
     expectedRevision: z.number().int().nonnegative(),
   })
   .strict();
+export const catalogOperationSafeReasonSchema = z.enum([
+  'provider_outcome_unknown',
+  'identity_conflict',
+  'revision_conflict',
+]);
+export type CatalogOperationSafeReason = z.infer<typeof catalogOperationSafeReasonSchema>;
 export const catalogOperationResultsSchema = z
   .object({
     cmsSourceId: identifier.optional(),
@@ -35,6 +41,16 @@ export const catalogOperationResultsSchema = z
     initializationInput: z.json().optional(),
     publishedRevisionId: identifier.optional(),
     publicationId: z.uuid().optional(),
+    outcome: z.enum(['verified', 'superseded']).optional(),
+    safeReason: z.string().nullable().optional(),
+    resolvedAt: z.iso.datetime().optional(),
+    snapshotSha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    supersedesOperationId: identifier.optional(),
+    supersededByOperationId: identifier.optional(),
+    supersededStep: identifier.optional(),
   })
   .strict();
 export type CatalogOperationInput = z.infer<typeof catalogOperationInputSchema>;
@@ -78,7 +94,11 @@ export interface CatalogOperationRepository {
     presentation: Pick<RuntimeCatalogRecord, 'itemType' | 'priceKind' | 'productProjection'>,
     now?: Date,
   ): Promise<boolean>;
-  begin(input: CatalogOperationInput, accepted?: CatalogOperationResults): Promise<CatalogOperation>;
+  begin(
+    input: CatalogOperationInput,
+    accepted?: CatalogOperationResults,
+    supersede?: { operationId: string },
+  ): Promise<CatalogOperation>;
   find(id: string): Promise<CatalogOperation | null>;
   findUnresolved(variantId: string): Promise<CatalogOperation | null>;
   completePriceInitialization(
@@ -93,11 +113,7 @@ export interface CatalogOperationRepository {
     results?: CatalogOperationResults,
     now?: Date,
   ): Promise<CatalogOperation | null>;
-  markNeedsReview(
-    operation: CatalogOperation,
-    reason: 'provider_outcome_unknown' | 'identity_conflict' | 'revision_conflict',
-    now?: Date,
-  ): Promise<boolean>;
+  markNeedsReview(operation: CatalogOperation, reason: CatalogOperationSafeReason, now?: Date): Promise<boolean>;
   completePriceChange(
     operation: CatalogOperation,
     snapshot: StoreOfferSnapshotState,

@@ -1712,22 +1712,23 @@ test('Recently done merges only completed activity by finish time and bounds his
     orderCount: 2,
     shippingEmail: 'not_delivered',
   } as const;
+  const read = () =>
+    readStaffRecentlyDone({
+      db: cms,
+      commerce,
+      environment: 'local',
+      readRecentlyShipped: async () => [shipped],
+    });
+  const resolvedRelease = {
+    kind: 'check_resolved',
+    finishedAt: stamp(9),
+    entry: { collection: 'releases', entryId: 'release-resolved', title: 'Resolved release' },
+    outcome: 'published',
+  };
   try {
-    await expect(
-      readStaffRecentlyDone({
-        db: cms,
-        commerce,
-        environment: 'local',
-        readRecentlyShipped: async () => [shipped],
-      }),
-    ).resolves.toEqual([
+    await expect(read()).resolves.toEqual([
       shipped,
-      {
-        kind: 'check_resolved',
-        finishedAt: stamp(9),
-        entry: { collection: 'releases', entryId: 'release-resolved', title: 'Resolved release' },
-        outcome: 'published',
-      },
+      resolvedRelease,
       { kind: 'website_publication', finishedAt: stamp(8), entryCount: 1, action: 'publish' },
       {
         kind: 'check_resolved',
@@ -1740,6 +1741,33 @@ test('Recently done merges only completed activity by finish time and bounds his
     const rowsRead = rows.reduce((total, result) => total + result.count, 0);
     Object.assign(task.meta, { staffDataContract: { read: 'recentlyDoneCMS', rowsRead, statements: [...rows] } });
     expect(rowsRead).toBeLessThan(30);
+
+    const operation = commerce.prepare(
+      `INSERT INTO CatalogOperation (id, kind, inputFingerprint, actorEmail, variantId, expectedRevision, step, status, results, updatedAt)
+      VALUES (?, 'item_publish', 'fixture', 'recent-done@example.com', 'variant_recent', 1, 'completed', 'completed', ?, ?)`,
+    );
+    const results = { publicationId: releaseId, publishedRevisionId: 'revision', cmsSourceId: 'release-resolved' };
+    const supersededId = 'recent-check-superseded';
+    await commerce.batch([
+      operation.bind(
+        supersededId,
+        JSON.stringify({ ...results, outcome: 'superseded', supersededStep: 'publication_requested' }),
+        stamp(11),
+      ),
+      operation.bind(
+        'recent-check-replacement',
+        JSON.stringify({ ...results, supersedesOperationId: supersededId }),
+        stamp(12),
+      ),
+      operation.bind('recent-check-verified', JSON.stringify({ ...results, outcome: 'verified' }), stamp(13)),
+    ]);
+    await expect(read()).resolves.toEqual([
+      { ...resolvedRelease, finishedAt: stamp(13), outcome: 'verified' },
+      { ...resolvedRelease, finishedAt: stamp(12), outcome: 'published_again' },
+      shipped,
+      resolvedRelease,
+      { kind: 'website_publication', finishedAt: stamp(8), entryCount: 1, action: 'publish' },
+    ]);
   } finally {
     await cms.prepare("DELETE FROM _blackbox_publications WHERE actor_email = 'recent-done@example.com'").run();
     await commerce.prepare("DELETE FROM CatalogOperation WHERE actorEmail = 'recent-done@example.com'").run();
@@ -1764,6 +1792,7 @@ test('named checks coalesce unresolved items and use newer live and accepted rev
     collection,
   });
   const liveItem = crypto.randomUUID();
+  const parkedOperationId = crypto.randomUUID();
   const current = crypto.randomUUID();
   const legacy = crypto.randomUUID();
   const receipt = (id: string, time: number, status: string, revisionId: string, intent?: object) =>
@@ -1835,22 +1864,30 @@ test('named checks coalesce unresolved items and use newer live and accepted rev
       cms.prepare(`INSERT INTO revisions (id, collection, entry_id, data)
         VALUES ('legacy-check-revision', 'news', 'todo-check-legacy', '{"title":"Earlier story"}')`),
     ]);
-    const operation = (variant: string, kind: string, status: string, receiptId?: string, revisionId?: string) =>
+    const operation = (
+      variant: string,
+      kind: string,
+      status: string,
+      receiptId?: string,
+      revisionId?: string,
+      reason?: string,
+    ) =>
       commerce
         .prepare(
-          `INSERT INTO CatalogOperation (id, variantId, kind, status, step, expectedRevision, inputFingerprint, actorEmail, results)
-        VALUES (?, ?, ?, ?, ?, 1, 'fixture', 'todo-check@example.com', ?)`,
+          `INSERT INTO CatalogOperation (id, variantId, kind, status, step, expectedRevision, inputFingerprint, actorEmail, results, safeReason)
+        VALUES (?, ?, ?, ?, ?, 1, 'fixture', 'todo-check@example.com', ?, ?)`,
         )
         .bind(
-          crypto.randomUUID(),
+          variant === variants[0] ? parkedOperationId : crypto.randomUUID(),
           variant,
           kind,
           status,
           status === 'completed' ? 'completed' : 'publication_requested',
           JSON.stringify({ publicationId: receiptId, publishedRevisionId: revisionId }),
+          reason ?? null,
         );
     await commerce.batch([
-      operation(variants[0]!, 'item_publish', 'needs_review', liveItem, 'item-live-revision'),
+      operation(variants[0]!, 'item_publish', 'needs_review', liveItem, 'item-live-revision', 'revision_conflict'),
       operation(variants[1]!, 'item_publish', 'pending', failedItem, 'item-failed-revision'),
       operation(variants[2]!, 'item_publish', 'pending', crypto.randomUUID(), 'unknown-revision'),
       ...Array.from({ length: 150 }, (_, index) =>
@@ -1903,7 +1940,9 @@ test('named checks coalesce unresolved items and use newer live and accepted rev
           collection: 'releases',
           entryId: variants[0],
           variantId: variants[0],
+          operationId: parkedOperationId,
           title: 'Live item',
+          reason: 'revision_conflict',
         },
         {
           kind: 'item',

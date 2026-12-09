@@ -2,12 +2,14 @@ export {
   CatalogOperationConflictError,
   catalogOperationInputSchema,
   catalogOperationResultsSchema,
+  catalogOperationSafeReasonSchema,
 } from './catalog-operation-repository';
 export type {
   CatalogOperation,
   CatalogOperationRepository,
   CatalogOperationInput,
   CatalogOperationResults,
+  CatalogOperationSafeReason,
   CatalogOperationStep,
 } from './catalog-operation-repository';
 export type {

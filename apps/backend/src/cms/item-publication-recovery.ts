@@ -3,6 +3,7 @@ import { readPublication } from './publication-journal';
 import { z } from 'zod';
 import { snapshotStoreItemSchema } from '@blackbox/content-model';
 import { cmsNestedProblemResponse } from '../platform/interfaces/http/responses';
+import { readPublicationPointer, readPublishedSnapshot, type PublicationEnvironment } from './published-storage';
 
 export const staffItemOperationLimit = 20;
 
@@ -11,13 +12,19 @@ export async function readRecentlyCompletedStaffItemPublications(db: D1Database,
     .prepare(
       `WITH recent AS MATERIALIZED (
         SELECT id, results, variantId, updatedAt FROM CatalogOperation INDEXED BY CatalogOperation_staff_recent_item_checks_idx
-        WHERE kind = 'item_publish' AND status = 'completed' ORDER BY updatedAt DESC, id DESC LIMIT ?
+        WHERE kind = 'item_publish' AND status = 'completed' AND json_extract(results, '$.outcome') IS NOT 'superseded'
+        ORDER BY updatedAt DESC, id DESC LIMIT ?
       )
       SELECT recent.updatedAt AS finishedAt, option.sourceKind,
         json_extract(recent.results, '$.publicationId') AS publicationId,
         json_extract(recent.results, '$.publishedRevisionId') AS publishedRevisionId,
         json_extract(recent.results, '$.cmsSourceId') AS entryId,
-        json_extract(recent.results, '$.productProjection.name') AS title
+        json_extract(recent.results, '$.productProjection.name') AS title,
+        CASE
+          WHEN json_extract(recent.results, '$.outcome') = 'verified' THEN 'verified'
+          WHEN json_extract(recent.results, '$.supersedesOperationId') IS NOT NULL THEN 'published_again'
+          ELSE 'published'
+        END AS outcome
       FROM recent LEFT JOIN StoreItemOption option ON recent.variantId = option.variantId
       ORDER BY recent.updatedAt DESC, recent.id DESC`,
     )
@@ -29,6 +36,7 @@ export async function readRecentlyCompletedStaffItemPublications(db: D1Database,
       publishedRevisionId: string | null;
       entryId: string | null;
       title: string | null;
+      outcome: 'published' | 'verified' | 'published_again';
     }>();
   return results;
 }
@@ -37,10 +45,10 @@ export async function readUnresolvedStaffItemPublications(db: D1Database) {
   const { results } = await db
     .prepare(
       `WITH candidates AS MATERIALIZED (
-        SELECT kind, status, variantId, results FROM CatalogOperation
+        SELECT id, kind, status, variantId, results, safeReason FROM CatalogOperation
         WHERE status <> 'completed' ORDER BY variantId LIMIT ?
       )
-      SELECT candidates.kind, candidates.status, candidates.variantId,
+      SELECT candidates.id, candidates.kind, candidates.status, candidates.variantId, candidates.safeReason,
         json_extract(candidates.results, '$.publicationId') AS publicationId,
         json_extract(candidates.results, '$.publishedRevisionId') AS publishedRevisionId,
         option.cmsSourceId, option.sourceId, option.sourceKind
@@ -50,9 +58,11 @@ export async function readUnresolvedStaffItemPublications(db: D1Database) {
     )
     .bind(staffItemOperationLimit + 1)
     .all<{
+      id: string;
       kind: string;
       status: 'pending' | 'needs_review';
       variantId: string;
+      safeReason: string | null;
       publicationId: string | null;
       publishedRevisionId: string | null;
       cmsSourceId: string | null;
@@ -141,11 +151,39 @@ export async function guardItemLifecycle(
   return null;
 }
 
+export async function readItemPublicationWebsite(
+  cms: D1Database,
+  bucket: R2Bucket,
+  environment: PublicationEnvironment,
+  record: { cmsSourceId: string | null; sourceKind: string; sourceId: string },
+  {
+    publicationId,
+    publishedRevisionId,
+    actorEmail,
+  }: { publicationId: string; publishedRevisionId: string; actorEmail: string },
+): Promise<{ snapshotSha256: string } | { difference: 'website_not_live' | 'revision_differs' }> {
+  const receipt = await readPublication(cms, environment, publicationId);
+  if (receipt?.status !== 'live' || !receipt.snapshotSha256) return { difference: 'website_not_live' };
+  if (receipt.requestedRevision !== publishedRevisionId || receipt.actorEmail !== actorEmail)
+    return { difference: 'revision_differs' };
+  const accepted = await readPublicationPointer(bucket, environment).catch(() => null);
+  if (!accepted) return { difference: 'website_not_live' };
+  const { snapshotSha256 } = accepted.pointer;
+  const snapshot = await readPublishedSnapshot(bucket, environment, snapshotSha256).catch(() => null);
+  const collection = record.sourceKind === 'release' ? 'releases' : 'distro';
+  const entry = snapshot?.records.find(({ id, collection: name }) => id === record.cmsSourceId && name === collection);
+  if (!entry) return { difference: 'website_not_live' };
+  if (entry.revisionId !== publishedRevisionId || entry.slug !== record.sourceId)
+    return { difference: 'revision_differs' };
+  return { snapshotSha256 };
+}
+
 // Uses the existing CMS Live receipt; no CMS reads enter shopper requests.
 export async function reconcileItemPublications(
   commerce: D1Database,
   cms: D1Database,
-  environment: 'local' | 'uat' | 'prd',
+  environment: PublicationEnvironment,
+  verifyParked?: (variantId: string, operationId: string) => Promise<unknown>,
 ) {
   const journal = new D1CatalogOperationRepository(commerce);
   const pending = await commerce
@@ -170,4 +208,13 @@ export async function reconcileItemPublications(
     if (!(await journal.completeItemPublication(operation)))
       await journal.markNeedsReview(operation, 'revision_conflict');
   }
+  if (!verifyParked) return;
+  const parked = await commerce
+    .prepare(
+      `SELECT id, variantId FROM CatalogOperation
+    WHERE status <> 'completed' AND kind = 'item_publish' AND status = 'needs_review' AND step = 'publication_requested'
+    AND safeReason = 'revision_conflict' ORDER BY updatedAt, id LIMIT 5`,
+    )
+    .all<{ id: string; variantId: string }>();
+  for (const { id, variantId } of parked.results) await verifyParked(variantId, id);
 }

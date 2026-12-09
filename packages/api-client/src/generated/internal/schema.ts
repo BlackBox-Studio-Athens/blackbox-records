@@ -6,7 +6,7 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** @description Select a record by collection and ID, or list saved changes with the optional changes filters. */
+        /** @description Read a record, a page of saved changes, or the To do overview. */
         get: operations["readStaffWorkspace"];
         put?: never;
         post?: never;
@@ -305,6 +305,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/internal/variants/{variantId}/publication/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify and resolve a parked item publication against live state. */
+        post: operations["verifyCatalogItemPublication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/internal/variants/{variantId}/selling": {
         parameters: {
             query?: never;
@@ -466,6 +483,21 @@ export type components = {
         BackendErrorResponse: components["schemas"]["ProblemDetails"] & {
             error: string;
         };
+        CatalogItemPublicationVerifyRequest: {
+            /** Format: uuid */
+            operationId: string;
+        };
+        CatalogItemPublicationVerifyResult: {
+            /** @enum {string} */
+            outcome: "verified";
+        } | {
+            /** @enum {string} */
+            difference: "website_not_live" | "revision_differs" | "catalog_withheld" | "catalog_differs" | "stripe_differs" | "stripe_unreachable" | "operation_changed";
+            /** @enum {string} */
+            outcome: "needs_review";
+            /** @enum {string|null} */
+            reason: "provider_outcome_unknown" | "identity_conflict" | "revision_conflict" | null;
+        };
         CatalogItemPublishDetail: {
             actions?: components["schemas"]["ApiAction"][];
             /** @enum {string} */
@@ -487,6 +519,10 @@ export type components = {
                 operationId: string;
                 /** @default false */
                 retryPublication: boolean;
+                supersede?: {
+                    /** Format: uuid */
+                    operationId: string;
+                };
             } | null;
             publicationStatus: null;
             requiresLiveConfirmation: boolean;
@@ -513,6 +549,10 @@ export type components = {
                 operationId: string;
                 /** @default false */
                 retryPublication: boolean;
+                supersede?: {
+                    /** Format: uuid */
+                    operationId: string;
+                };
             } | null;
             /** @enum {string} */
             publicationStatus: "pending" | "live";
@@ -541,6 +581,10 @@ export type components = {
                 operationId: string;
                 /** @default false */
                 retryPublication: boolean;
+                supersede?: {
+                    /** Format: uuid */
+                    operationId: string;
+                };
             } | null;
             /** @enum {string} */
             publicationStatus: "failed";
@@ -1032,6 +1076,35 @@ export type components = {
                 visits: number;
             }[];
         };
+        StaffRecentlyDoneItem: {
+            /** @enum {string} */
+            action: "publish" | "withdraw";
+            entryCount: number;
+            /** Format: date-time */
+            finishedAt: string;
+            /** @enum {string} */
+            kind: "website_publication";
+        } | {
+            entry: {
+                collection: string;
+                entryId: string;
+                title: string;
+            };
+            /** Format: date-time */
+            finishedAt: string;
+            /** @enum {string} */
+            kind: "check_resolved";
+            /** @enum {string} */
+            outcome: "published" | "verified" | "published_again" | "website_confirmed";
+        } | {
+            /** Format: date-time */
+            finishedAt: string;
+            /** @enum {string} */
+            kind: "orders_shipped";
+            orderCount: number;
+            /** @enum {string} */
+            shippingEmail: "delivered" | "partly_delivered" | "not_delivered";
+        };
         StaffRecordResponse: {
             data: {
                 artistTitle: {
@@ -1333,6 +1406,131 @@ export type components = {
                 [key: string]: number | null;
             };
         };
+        StaffTodoCheck: {
+            collection: string;
+            entryId: string;
+            /** @enum {string} */
+            kind: "website";
+            /** Format: uuid */
+            publicationId: string;
+            /** @enum {string} */
+            status: "pending" | "failed";
+            title: string;
+        } | {
+            /** @enum {string} */
+            collection: "releases" | "distro";
+            entryId: string;
+            /** @enum {string} */
+            kind: "item";
+            /** Format: uuid */
+            operationId?: string;
+            /** @enum {string} */
+            reason?: "provider_outcome_unknown" | "identity_conflict" | "revision_conflict";
+            /** @enum {string} */
+            status: "pending" | "failed" | "needs_review";
+            title: string;
+            variantId: string;
+        };
+        StaffTodoResponse: {
+            changes: {
+                /** @enum {string} */
+                kind: "ready";
+                value: {
+                    count: {
+                        count: number;
+                        /** @enum {boolean} */
+                        total: true;
+                    } | {
+                        atLeast: number;
+                        /** @enum {boolean} */
+                        total: false;
+                    };
+                    firstEntries: {
+                        collection: string;
+                        entryId: string;
+                        title: string;
+                    }[];
+                };
+            } | {
+                /** @enum {string} */
+                kind: "unavailable";
+            };
+            checks: {
+                /** @enum {string} */
+                kind: "ready";
+                value: {
+                    entries: components["schemas"]["StaffTodoCheck"][];
+                    /** @enum {string} */
+                    kind: "complete" | "partial";
+                };
+            } | {
+                /** @enum {string} */
+                kind: "unavailable";
+            };
+            orders: {
+                /** @enum {string} */
+                kind: "ready";
+                value: {
+                    needsReview: {
+                        count: number;
+                        /** @enum {boolean} */
+                        total: true;
+                    } | {
+                        atLeast: number;
+                        /** @enum {boolean} */
+                        total: false;
+                    };
+                    toShip: {
+                        /** @enum {string} */
+                        kind: "empty";
+                    } | {
+                        /** @enum {string} */
+                        kind: "unconfirmed";
+                    } | {
+                        count: {
+                            count: number;
+                            /** @enum {boolean} */
+                            total: true;
+                        } | {
+                            atLeast: number;
+                            /** @enum {boolean} */
+                            total: false;
+                        };
+                        /** @enum {string} */
+                        kind: "ready";
+                        oldest: {
+                            /** @enum {string} */
+                            kind: "known";
+                            /** Format: date-time */
+                            paidAt: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "unknown";
+                        };
+                    };
+                    waitingForStock: {
+                        count: number;
+                        /** @enum {boolean} */
+                        total: true;
+                    } | {
+                        atLeast: number;
+                        /** @enum {boolean} */
+                        total: false;
+                    };
+                };
+            } | {
+                /** @enum {string} */
+                kind: "unavailable";
+            };
+            recentlyDone: {
+                /** @enum {string} */
+                kind: "ready";
+                value: components["schemas"]["StaffRecentlyDoneItem"][];
+            } | {
+                /** @enum {string} */
+                kind: "unavailable";
+            };
+        };
         StoreStats: {
             /** @enum {string} */
             currencyCode: "EUR";
@@ -1376,7 +1574,7 @@ export interface operations {
                 limit?: number;
                 q?: string;
                 scope?: "all" | "website" | "catalog";
-                view: "record" | "changes";
+                view: "record" | "changes" | "todo";
             };
             header?: never;
             path?: never;
@@ -1384,13 +1582,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A saved record with its editor state, or one page of Review changes. */
+            /** @description Record detail, a page of Review changes, or the To do overview. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["StaffRecordResponse"] | components["schemas"]["StaffReviewChangesResponse"];
+                    "application/json": components["schemas"]["StaffRecordResponse"] | components["schemas"]["StaffReviewChangesResponse"] | components["schemas"]["StaffTodoResponse"];
                 };
             };
             /** @description Invalid record selection. */
@@ -2525,6 +2723,10 @@ export interface operations {
                     operationId: string;
                     /** @default false */
                     retryPublication?: boolean;
+                    supersede?: {
+                        /** Format: uuid */
+                        operationId: string;
+                    };
                 };
             };
         };
@@ -2536,6 +2738,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CatalogItemPublishResult"];
+                };
+            };
+            /** @description Invalid request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Operator authentication failed. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Same-origin operator request required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Item or content requires review. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Publication unavailable. Retry the retained operation. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+        };
+    };
+    verifyCatalogItemPublication: {
+        parameters: {
+            query?: never;
+            header?: {
+                origin?: string;
+                "x-blackbox-request"?: string;
+            };
+            path: {
+                variantId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogItemPublicationVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description Verification outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogItemPublicationVerifyResult"];
                 };
             };
             /** @description Invalid request. */

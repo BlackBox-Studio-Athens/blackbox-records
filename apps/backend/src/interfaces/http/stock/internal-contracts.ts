@@ -64,6 +64,7 @@ const internalContractModules = [
     '/api/internal/variants/{variantId}/price',
     '/api/internal/items/setup',
     '/api/internal/variants/{variantId}/publication',
+    '/api/internal/variants/{variantId}/publication/verify',
   ],
 ] as const;
 

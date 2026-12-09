@@ -1,4 +1,5 @@
 import { createRoute, z } from '@hono/zod-openapi';
+import { catalogOperationSafeReasonSchema } from '../../../domain/commerce/repositories/spi';
 
 const collection = z.enum(['releases', 'distro']);
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -107,16 +108,76 @@ const recordResponse = z.strictObject({ success: z.literal(true), data: record }
 const reviewResponse = z
   .strictObject({ success: z.literal(true), data: reviewChanges })
   .openapi('StaffReviewChangesResponse');
+const todoEntry = z.strictObject({ entryId: z.string(), collection: z.string(), title: z.string() });
+const todoCheck = z
+  .discriminatedUnion('kind', [
+    todoEntry.extend({ kind: z.literal('website'), status: z.enum(['pending', 'failed']), publicationId: z.uuid() }),
+    todoEntry.extend({
+      kind: z.literal('item'),
+      collection,
+      status: z.enum(['pending', 'failed', 'needs_review']),
+      variantId: z.string(),
+      operationId: z.uuid().optional(),
+      reason: catalogOperationSafeReasonSchema.optional(),
+    }),
+  ])
+  .openapi('StaffTodoCheck');
+const recentlyDone = z
+  .discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('website_publication'),
+      finishedAt: z.iso.datetime(),
+      entryCount: z.int().positive(),
+      action: z.enum(['publish', 'withdraw']),
+    }),
+    z.strictObject({
+      kind: z.literal('check_resolved'),
+      finishedAt: z.iso.datetime(),
+      entry: todoEntry,
+      outcome: z.enum(['published', 'verified', 'published_again', 'website_confirmed']),
+    }),
+    z.strictObject({
+      kind: z.literal('orders_shipped'),
+      finishedAt: z.iso.datetime(),
+      orderCount: z.int().positive(),
+      shippingEmail: z.enum(['delivered', 'partly_delivered', 'not_delivered']),
+    }),
+  ])
+  .openapi('StaffRecentlyDoneItem');
+const orderSummary = z.strictObject({
+  toShip: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('empty') }),
+    z.strictObject({ kind: z.literal('unconfirmed') }),
+    z.strictObject({
+      kind: z.literal('ready'),
+      count,
+      oldest: z.discriminatedUnion('kind', [
+        z.strictObject({ kind: z.literal('known'), paidAt: z.iso.datetime() }),
+        z.strictObject({ kind: z.literal('unknown') }),
+      ]),
+    }),
+  ]),
+  waitingForStock: count,
+  needsReview: count,
+});
+const todoResponse = z
+  .strictObject({
+    changes: read(z.strictObject({ count, firstEntries: z.array(todoEntry) })),
+    orders: read(orderSummary),
+    checks: read(z.strictObject({ kind: z.enum(['complete', 'partial']), entries: z.array(todoCheck) })),
+    recentlyDone: read(z.array(recentlyDone)),
+  })
+  .openapi('StaffTodoResponse');
 
 export const staffWorkspaceRoute = createRoute({
   method: 'get',
   path: '/_emdash/api/blackbox/workspace',
   operationId: 'readStaffWorkspace',
   tags: ['Staff workspace'],
-  description: 'Select a record by collection and ID, or list saved changes with the optional changes filters.',
+  description: 'Read a record, a page of saved changes, or the To do overview.',
   request: {
     query: z.object({
-      view: z.enum(['record', 'changes']),
+      view: z.enum(['record', 'changes', 'todo']),
       collection: z.string().optional().describe('Required for a record read. Use releases or distro.'),
       id: id.optional().describe('Required for a record read.'),
       scope: z.enum(['all', 'website', 'catalog']).optional(),
@@ -127,8 +188,8 @@ export const staffWorkspaceRoute = createRoute({
   },
   responses: {
     200: {
-      description: 'A saved record with its editor state, or one page of Review changes.',
-      content: { 'application/json': { schema: z.union([recordResponse, reviewResponse]) } },
+      description: 'Record detail, a page of Review changes, or the To do overview.',
+      content: { 'application/json': { schema: z.union([recordResponse, reviewResponse, todoResponse]) } },
     },
     400: { description: 'Invalid record selection.' },
     403: { description: 'Staff access required.' },

@@ -12,7 +12,8 @@ import type { Check, RecentlyDoneItem } from '../lib/backend/editorial-api';
 import { createInternalAnalyticsApi, type StaffStatsReport } from '../lib/backend/internal-analytics-api';
 import { onStaffPop, writeStaffLocation } from '../lib/staff-navigation';
 import { readStaffQuery, useStaffRead } from '../lib/staff-query';
-import { useStaffTodo, watchStaffPublicationCheck, type StaffPublicationCheckStatus } from '../lib/staff-todo-query';
+import { useStaffTodo } from '../lib/staff-todo-query';
+import type { ItemCheckRun } from './overview-item-check';
 import { Button } from './ui/button';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from './ui/item';
 import { Skeleton } from './ui/skeleton';
@@ -49,8 +50,10 @@ type StatsSource = 'visits' | 'store' | 'search';
 const statsSources: StatsSource[] = ['visits', 'store', 'search'];
 const periodNames: Record<OverviewRange, string> = { today: 'Today', '7d': 'Last 7 days', '30d': 'Last 30 days' };
 
-/** One Check again run on a named publication check, shown in its row. */
-type CheckAgain = { kind: 'checking' } | { kind: 'reported'; status: StaffPublicationCheckStatus };
+/** One Check again or Publish again run on a named publication check, shown in its row. */
+type CheckAgain = { kind: 'checking' } | ItemCheckRun;
+type Stopped = NonNullable<Extract<ItemCheckRun, { kind: 'said' }>['again']>;
+const itemCheck = () => import('./overview-item-check');
 
 /** One independent read: its own loading and error; superseded responses never replace newer ones. */
 function usePanel<T>(key: readonly unknown[], read: () => Promise<T>) {
@@ -92,24 +95,13 @@ const rowAreas: Record<TodoRow['kind'], string> = {
   changes: 'link',
 };
 
-function checkAgainText(run: CheckAgain | undefined): string | null {
-  if (!run) return null;
-  if (run.kind === 'checking') return 'Checking…';
-  switch (run.status) {
-    case 'live':
-      return 'On the website now.';
-    case 'pending':
-      return 'Updating website…';
-    case 'failed':
-      return 'The publish did not finish. Open the entry to publish again.';
-    case 'needs_review':
-      return 'The shop update needs a look in the item.';
-    case 'unconfirmed':
-      return 'Still not confirmed. Check again later.';
-    default:
-      return run.status satisfies never;
-  }
+/** A difference belongs to one stopped update; a later read that names another update shows the row afresh. */
+function currentRun(run: CheckAgain | undefined, check: Check): CheckAgain | undefined {
+  const operationId = check.kind === 'item' ? check.operationId : undefined;
+  return run?.kind === 'said' && run.again && run.again.value.operationId !== operationId ? undefined : run;
 }
+
+const checkAgainText = (run: CheckAgain | undefined) => run && (run.kind === 'checking' ? 'Checking…' : run.text);
 
 export default function StaffOverview({ base }: { base: string }) {
   const [range, setRange] = useState<OverviewRange>('7d');
@@ -169,15 +161,24 @@ export default function StaffOverview({ base }: { base: string }) {
     );
   }, [checkKeys, todo.mode]);
 
-  function checkAgain(check: Check) {
+  const setRun = (key: string, run: CheckAgain) => setCheckRuns((runs) => ({ ...runs, [key]: run }));
+
+  /** Check again, or Publish again when a verify offered it. The work loads on first click. */
+  function checkAgain(check: Check, again?: Stopped) {
     const key = rowKey({ kind: 'check', check });
     stopChecks.current.get(key)?.();
-    setCheckRuns((runs) => ({ ...runs, [key]: { kind: 'checking' } }));
-    stopChecks.current.set(
-      key,
-      watchStaffPublicationCheck(base, check, (status) =>
-        setCheckRuns((runs) => ({ ...runs, [key]: { kind: 'reported', status } })),
-      ),
+    if (!again) setRun(key, { kind: 'checking' });
+    void itemCheck().then(
+      (module) =>
+        module.runItemCheck(
+          base,
+          check,
+          todoRead,
+          again,
+          (run) => setRun(key, run),
+          (stop) => stopChecks.current.set(key, stop),
+        ),
+      () => setRun(key, { kind: 'said', text: 'Still not confirmed. Check again later.' }),
     );
   }
 
@@ -293,7 +294,7 @@ export default function StaffOverview({ base }: { base: string }) {
               <TodoItem
                 key={rowKey(row)}
                 row={row}
-                run={row.kind === 'check' ? checkRuns[rowKey(row)] : undefined}
+                run={row.kind === 'check' ? currentRun(checkRuns[rowKey(row)], row.check) : undefined}
                 onCheckAgain={checkAgain}
               />
             ))}
@@ -337,9 +338,11 @@ function TodoItem({
 }: {
   row: TodoRow;
   run: CheckAgain | undefined;
-  onCheckAgain: (check: Check) => void;
+  onCheckAgain: (check: Check, again?: Stopped) => void;
 }) {
   const Icon = rowIcons[row.kind];
+  const busy = run?.kind === 'checking' || (run?.kind === 'said' && run.busy);
+  const again = run?.kind === 'said' ? run.again : undefined;
   return (
     <Item asChild size="sm" className="overview-todo" data-kind={row.kind}>
       <div role="listitem">
@@ -360,12 +363,12 @@ function TodoItem({
               variant="outline"
               size="sm"
               className="overview-check-again"
-              // Checking keeps focus on the button; the status line below says the result.
-              aria-disabled={run?.kind === 'checking' || undefined}
-              onClick={() => run?.kind !== 'checking' && onCheckAgain(row.check)}
+              // One button keeps focus while it checks or turns into Publish again; the status line says the result.
+              aria-disabled={busy || undefined}
+              onClick={() => !busy && onCheckAgain(row.check, again)}
             >
-              <RefreshCw aria-hidden="true" className={run?.kind === 'checking' ? 'staff-spin' : undefined} />
-              Check again
+              {!again && <RefreshCw aria-hidden="true" className={busy ? 'staff-spin' : undefined} />}
+              {again ? 'Publish again' : 'Check again'}
             </Button>
             <span role="status" className="sr-only">
               {checkAgainText(run)}

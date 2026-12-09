@@ -72,5 +72,10 @@ export {
 } from './initialize-catalog-price';
 export { setupCatalogItem, catalogItemSetupSchema, prepareCmsSetupPresentation } from './setup-catalog-item';
 export { publishCatalogItem, catalogItemPublishSchema } from './publish-catalog-item';
+export {
+  itemPublicationVerificationSchema,
+  verifyItemPublication,
+  type ItemPublicationVerification,
+} from './verify-item-publication';
 export { readRuntimeCatalogPresentation } from './runtime-catalog-product-projections';
 export type { CmsItemPublicationGateway } from './publish-catalog-item';

@@ -304,10 +304,17 @@ const state = {
   queued: false,
   stage: null,
   itemPublication: null,
+  // A stopped shop update on the first release: what Check again's verify answers ('verified' or a difference),
+  // how long it takes, and how it ended for Recently done.
+  parkedCheck: null,
+  verifyDelay: 0,
+  parkedOutcome: null,
   // The website baseline moves with every accepted publication, as the snapshot pointer does.
   baseline: 0,
 };
 const baselineOf = () => state.baseline.toString(16).padStart(64, 'a');
+const parkedVariantId = 'variant_parked';
+const parkedOperationId = '6f1c1d3e-9a51-4c43-9a51-7d4b0c2f8e11';
 const problem = (code, detail, status = 409) => ({
   status,
   body: { type: `/problems/${code}`, title: 'Publication refused', status, code, detail },
@@ -367,6 +374,11 @@ const server = createServer(async (req, res) => {
         if (typeof body?.[key] === 'boolean') state[key] = body[key];
       if (body && 'refusal' in body) state.refusal = typeof body.refusal === 'string' ? body.refusal : null;
       if (body && 'stage' in body) state.stage = typeof body.stage === 'string' ? body.stage : null;
+      if (body && 'parkedCheck' in body) {
+        state.parkedCheck = typeof body.parkedCheck === 'string' ? body.parkedCheck : null;
+        state.parkedOutcome = null;
+      }
+      if (typeof body?.verifyDelay === 'number') state.verifyDelay = Math.min(10_000, Math.max(0, body.verifyDelay));
       return ok({
         saveCount: state.saveCount,
         previewRequests: state.previewRequests.length,
@@ -477,8 +489,44 @@ const server = createServer(async (req, res) => {
           orders: state.overviewOrdersFailure
             ? { kind: 'unavailable' }
             : { kind: 'ready', value: { toShip: { kind: 'empty' }, waitingForStock: none, needsReview: none } },
-          checks: { kind: 'ready', value: { kind: 'complete', entries: [] } },
-          recentlyDone: { kind: 'ready', value: [] },
+          checks: {
+            kind: 'ready',
+            value: {
+              kind: 'complete',
+              entries:
+                state.parkedCheck && !state.parkedOutcome
+                  ? [
+                      {
+                        kind: 'item',
+                        status: 'needs_review',
+                        variantId: parkedVariantId,
+                        entryId: records.releases[0].id,
+                        collection: 'releases',
+                        title: String(records.releases[0].data.title),
+                        operationId: parkedOperationId,
+                        reason: 'provider_outcome_unknown',
+                      },
+                    ]
+                  : [],
+            },
+          },
+          recentlyDone: {
+            kind: 'ready',
+            value: state.parkedOutcome
+              ? [
+                  {
+                    kind: 'check_resolved',
+                    finishedAt: new Date().toISOString(),
+                    entry: {
+                      entryId: records.releases[0].id,
+                      collection: 'releases',
+                      title: String(records.releases[0].data.title),
+                    },
+                    outcome: state.parkedOutcome,
+                  },
+                ]
+              : [],
+          },
         });
       }
       if (url.searchParams.get('view') === 'entry-changes') {
@@ -843,6 +891,27 @@ const server = createServer(async (req, res) => {
       sellingFixture.revision++;
       sellingFixture.failRefresh = true;
       return json({ operationId: body.operationId, variantId: 'variant_retained', status: 'completed' });
+    }
+    // Check again on the stopped shop update: verified closes it; otherwise the Worker names one difference.
+    if (url.pathname === `/api/internal/variants/${parkedVariantId}/publication/verify` && req.method === 'POST') {
+      if (req.headers['x-blackbox-request'] !== '1' || body?.operationId !== parkedOperationId) return fail(400);
+      await new Promise((resolve) => setTimeout(resolve, state.verifyDelay));
+      if (state.parkedCheck === 'verified') {
+        state.parkedOutcome = 'verified';
+        return json({ outcome: 'verified' });
+      }
+      return json({ outcome: 'needs_review', reason: 'provider_outcome_unknown', difference: state.parkedCheck });
+    }
+    // Publish again replaces the stopped update with a new operation.
+    if (url.pathname === `/api/internal/variants/${parkedVariantId}/publication` && body?.supersede) {
+      if (body.supersede.operationId !== parkedOperationId || body.operationId === parkedOperationId) return fail(409);
+      state.parkedOutcome = 'published_again';
+      return json({
+        operationId: body.operationId,
+        variantId: parkedVariantId,
+        status: 'completed',
+        publicationId: null,
+      });
     }
     if (/^\/api\/internal\/variants\/[^/]+\/publication$/.test(url.pathname)) {
       sellingFixture.publicationReads++;

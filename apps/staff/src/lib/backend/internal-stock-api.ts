@@ -27,6 +27,7 @@ export type CatalogPriceInitializeCommand =
 export type CatalogItemPublishDetail = ReturnType<typeof parsePublicationDetail>;
 export type CatalogItemPublishCommand =
   InternalApiOperations['publishCatalogItem']['requestBody']['content']['application/json'];
+export type CatalogItemPublicationVerifyResult = InternalApiComponents['schemas']['CatalogItemPublicationVerifyResult'];
 export type CatalogSetupCommand =
   InternalApiOperations['setupCatalogItem']['requestBody']['content']['application/json'];
 export type CatalogPriceCommand = Pick<CatalogPriceDetail, 'expectedRevision' | 'price'> & {
@@ -133,6 +134,13 @@ export function createInternalStockApi({ backendBaseUrl = '', fetcher = fetch }:
           body: JSON.stringify(body),
           headers: { 'X-Blackbox-Request': '1' },
         },
+      );
+    },
+    /** Compares a stopped shop update with the website, shop and Stripe; closes it only when all match. */
+    verifyPublication(variantId: string, operationId: string) {
+      return fetchJson<CatalogItemPublicationVerifyResult>(
+        `/api/internal/variants/${encodeURIComponent(variantId)}/publication/verify`,
+        { method: 'POST', body: JSON.stringify({ operationId }), headers: { 'X-Blackbox-Request': '1' } },
       );
     },
     setupItem(body: CatalogSetupCommand) {

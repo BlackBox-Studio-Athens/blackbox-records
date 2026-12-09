@@ -30,6 +30,7 @@ export const catalogItemPublishSchema = z
     cmsRevision: z.string().min(1).max(512),
     confirmLivePublication: z.boolean().default(false),
     retryPublication: z.boolean().default(false),
+    supersede: z.object({ operationId: z.uuid() }).strict().optional(),
   })
   .strict();
 
@@ -52,7 +53,10 @@ type Dependencies = {
   now?: () => Date;
 };
 
-function matches(current: StripeCatalogPrice, projection: StripeCatalogProductProjection) {
+export function matchesCatalogProductProjection(
+  current: StripeCatalogPrice,
+  projection: StripeCatalogProductProjection,
+) {
   return (
     current.productName === projection.name &&
     (current.productDescription ?? '') === projection.description &&
@@ -75,18 +79,22 @@ export async function publishCatalogItem(deps: Dependencies, variant: string, ac
       throw new CatalogPriceConflictError('Catalog revision changed.');
     await deps.cms.checkRevision(state.record, command.cmsRevision);
   }
-  const existing = await deps.journal.begin({
-    id: command.operationId,
-    kind: 'item_publish',
-    variantId,
-    actorEmail,
-    expectedRevision: command.expectedRevision,
-    inputFingerprint: createStripeCatalogRequestShapeFingerprint({
-      ...intent,
+  const existing = await deps.journal.begin(
+    {
+      id: command.operationId,
+      kind: 'item_publish',
       variantId,
-      environment: deps.environment,
-    }),
-  });
+      actorEmail,
+      expectedRevision: command.expectedRevision,
+      inputFingerprint: createStripeCatalogRequestShapeFingerprint({
+        ...intent,
+        variantId,
+        environment: deps.environment,
+      }),
+    },
+    command.supersede ? { cmsRevision: command.cmsRevision } : undefined,
+    command.supersede,
+  );
   let publicationStatus: 'pending' | 'live' | 'failed' | undefined;
   const response = (operation: CatalogOperation) => ({
     operationId: operation.id,
@@ -142,9 +150,24 @@ export async function publishCatalogItem(deps: Dependencies, variant: string, ac
     )
       throw new CatalogPriceConflictError('Bound publication identity changed.');
     if (operation.step === 'artwork_approved') {
-      if (!matches(state.current, desired)) {
-        if (!matches(state.current, previous))
-          throw new CatalogPriceConflictError('Product presentation changed externally.');
+      if (!matchesCatalogProductProjection(state.current, desired)) {
+        if (!matchesCatalogProductProjection(state.current, previous)) {
+          const superseded = existing.results.supersedesOperationId
+            ? await deps.journal.find(existing.results.supersedesOperationId)
+            : null;
+          const earlier = superseded?.results;
+          const retainedProjection =
+            earlier?.supersededByOperationId === operation.id &&
+            earlier.cmsSourceId === results.cmsSourceId &&
+            earlier.stripeProductId === results.stripeProductId &&
+            earlier.stripePriceId === results.stripePriceId &&
+            readRuntimeCatalogPresentation(
+              { ...record, productProjection: earlier.productProjection },
+              deps.environment,
+            );
+          if (!retainedProjection || !matchesCatalogProductProjection(state.current, retainedProjection))
+            throw new CatalogPriceConflictError('Product presentation changed externally.');
+        }
         requireLease();
         await deps.gateway.updateProductProjection(
           mapping.stripeProductId!,
@@ -161,7 +184,7 @@ export async function publishCatalogItem(deps: Dependencies, variant: string, ac
           }),
         );
         const verified = await readCatalogPriceState(deps, variantId);
-        if (!matches(verified.current, desired))
+        if (!matchesCatalogProductProjection(verified.current, desired))
           throw new CatalogPriceConflictError('Product presentation requires reconciliation.');
       }
       await advance('product_projected');

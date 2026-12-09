@@ -3,6 +3,8 @@ import {
   catalogItemPublishSchema,
   publishCatalogItem,
   CatalogPriceConflictError,
+  itemPublicationVerificationSchema,
+  type ItemPublicationVerification,
 } from '../../../application/commerce/catalog-sync';
 import { CatalogOperationConflictError } from '../../../domain/commerce/repositories/spi';
 import { parseVariantId } from '../../../domain/commerce';
@@ -66,6 +68,11 @@ const detailSchema = z
   ])
   .openapi('CatalogItemPublishDetail');
 const params = z.object({ variantId: z.string().regex(/^variant_[A-Za-z0-9_-]+$/) });
+const verifyRequest = z.strictObject({ operationId: z.uuid() }).openapi('CatalogItemPublicationVerifyRequest');
+const verifyResult = z
+  .discriminatedUnion('outcome', itemPublicationVerificationSchema.options)
+  .openapi('CatalogItemPublicationVerifyResult');
+const writeHeaders = z.object({ origin: z.string().optional(), 'x-blackbox-request': z.string().optional() });
 const errors = {
   400: {
     description: 'Invalid request.',
@@ -136,6 +143,9 @@ export function registerInternalPublicationRoutes(app: AppOpenApi) {
                 cmsRevision: retained.results.cmsRevision,
                 confirmLivePublication: requiresLiveConfirmation,
                 retryPublication: false,
+                ...(retained.results.supersedesOperationId
+                  ? { supersede: { operationId: retained.results.supersedesOperationId } }
+                  : {}),
               }
             : null,
         });
@@ -150,6 +160,7 @@ export function registerInternalPublicationRoutes(app: AppOpenApi) {
                   parameters: {
                     body: {
                       ...(detail.pending ? { operationId: detail.pending.operationId } : {}),
+                      ...(detail.pending?.supersede ? { supersede: detail.pending.supersede } : {}),
                       cmsRevision: detail.cmsRevision,
                       expectedRevision: detail.expectedRevision,
                     },
@@ -185,7 +196,7 @@ export function registerInternalPublicationRoutes(app: AppOpenApi) {
       summary: 'Publish an item without changing its Price or opening stock.',
       request: {
         params,
-        headers: z.object({ origin: z.string().optional(), 'x-blackbox-request': z.string().optional() }),
+        headers: writeHeaders,
         body: { required: true, content: { 'application/json': { schema: catalogItemPublishSchema } } },
       },
       responses: {
@@ -242,6 +253,53 @@ export function registerInternalPublicationRoutes(app: AppOpenApi) {
             });
       } finally {
         await prisma.$disconnect();
+      }
+    },
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/internal/variants/{variantId}/publication/verify',
+      operationId: 'verifyCatalogItemPublication',
+      tags: ['Internal catalog'],
+      summary: 'Verify and resolve a parked item publication against live state.',
+      request: {
+        params,
+        headers: writeHeaders,
+        body: { required: true, content: { 'application/json': { schema: verifyRequest } } },
+      },
+      responses: {
+        200: { description: 'Verification outcome.', content: { 'application/json': { schema: verifyResult } } },
+        ...errors,
+      },
+    }),
+    async (context) => {
+      if (
+        context.req.header('origin') !== new URL(context.req.url).origin ||
+        context.req.header('x-blackbox-request') !== '1'
+      )
+        return jsonError(context, {
+          code: 'forbidden',
+          message: 'Same-origin operator request required.',
+          status: 403,
+        });
+      try {
+        if (!context.env.CMS_RUNTIME) throw new Error('CMS unavailable');
+        const cms = context.env.CMS_RUNTIME.getByName('editorial') as DurableObjectStub & {
+          verifyItemPublication(variantId: string, operationId: string): Promise<ItemPublicationVerification>;
+        };
+        const result = await cms.verifyItemPublication(
+          context.req.valid('param').variantId,
+          context.req.valid('json').operationId,
+        );
+        return jsonNoStore(context.json(verifyResult.parse(result), 200));
+      } catch (error) {
+        requestLogger(context).warn({ event: 'item_publication_verification_failed', ...normalizeUnknownError(error) });
+        return jsonError(context, {
+          code: 'catalog_temporarily_unavailable',
+          message: 'Publication verification is unavailable.',
+          status: 503,
+        });
       }
     },
   );

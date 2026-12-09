@@ -60,7 +60,7 @@ describe('OpenAPI documents', () => {
     expect(document.paths?.['/_emdash/api/blackbox/workspace']?.get).toMatchObject({
       operationId: 'readStaffWorkspace',
       parameters: expect.arrayContaining([
-        { name: 'view', in: 'query', required: true, schema: { type: 'string', enum: ['record', 'changes'] } },
+        { name: 'view', in: 'query', required: true, schema: { type: 'string', enum: ['record', 'changes', 'todo'] } },
       ]),
       responses: {
         200: {
@@ -70,6 +70,7 @@ describe('OpenAPI documents', () => {
                 anyOf: [
                   { $ref: '#/components/schemas/StaffRecordResponse' },
                   { $ref: '#/components/schemas/StaffReviewChangesResponse' },
+                  { $ref: '#/components/schemas/StaffTodoResponse' },
                 ],
               },
             },
@@ -90,6 +91,21 @@ describe('OpenAPI documents', () => {
     expect(document.paths?.['/api/internal/variants/{variantId}/publication']?.post?.operationId).toBe(
       'publishCatalogItem',
     );
+    expect(document.paths?.['/api/internal/variants/{variantId}/publication/verify']?.post).toMatchObject({
+      operationId: 'verifyCatalogItemPublication',
+      requestBody: {
+        content: {
+          'application/json': { schema: { $ref: '#/components/schemas/CatalogItemPublicationVerifyRequest' } },
+        },
+      },
+      responses: {
+        200: {
+          content: {
+            'application/json': { schema: { $ref: '#/components/schemas/CatalogItemPublicationVerifyResult' } },
+          },
+        },
+      },
+    });
     expect(document.paths?.['/api/internal/variants']?.get?.responses?.['200']?.headers?.Link).toBeDefined();
     const paths = Object.keys(document.paths ?? {});
     expect(paths.indexOf('/api/internal/variants/{variantId}/stock/preorder')).toBe(

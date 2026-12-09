@@ -22,6 +22,8 @@ const publicationDetail = z.strictObject({
       cmsRevision: z.string().min(1).max(512),
       confirmLivePublication: z.boolean(),
       retryPublication: z.boolean(),
+      // Exact, so a retained replacement resends as the generated publish command without an undefined field.
+      supersede: z.strictObject({ operationId: z.uuid() }).exactOptional(),
     })
     .nullable(),
   operationStatus: z.enum(['pending', 'completed', 'needs_review']).nullable().optional(),

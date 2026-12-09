@@ -1,8 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo } from 'react';
-import type { Check, Count, Read, Todo } from './backend/editorial-api';
-import type { ItemPublicationStatus } from './item-commerce';
-import { readStaffQuery, staffQueries } from './staff-query';
+import type { Count, Read, Todo } from './backend/editorial-api';
+import { staffQueries } from './staff-query';
 
 // Overview and Review changes reads live apart, and load their APIs on first read, to keep route bundles small.
 const readStaffTodo = async (base: string, signal?: AbortSignal) =>
@@ -28,7 +27,7 @@ export function lastAvailableTodo(current: Todo, previous?: Todo): Todo {
 
 type WorkspaceRead<T> = { data: T; lastAvailableData: T };
 
-function canReadStaffWorkspace() {
+export function canReadStaffWorkspace() {
   return document.visibilityState === 'visible' && navigator.onLine;
 }
 
@@ -119,96 +118,4 @@ export function useStaffReviewCount(base: string, overview: boolean) {
   const count = useStaffWorkspaceRead(base, 'review-count', readStaffReviewCount, lastReady<Count>, !overview);
   if (!overview) return count;
   return { ...todo, data: todoCount(todo.data), lastAvailableData: todoCount(todo.lastAvailableData) };
-}
-
-export type StaffPublicationCheckStatus = ItemPublicationStatus | 'unconfirmed';
-
-export async function readStaffPublicationCheck(base: string, check: Check): Promise<StaffPublicationCheckStatus> {
-  const id = check.kind === 'website' ? check.publicationId : check.variantId;
-  return readStaffQuery(
-    ['staff-publication-check', base, check.kind, id, check.kind === 'item' ? check.entryId : null],
-    async () => {
-      let status: StaffPublicationCheckStatus = 'unconfirmed';
-      try {
-        if (check.kind === 'website') {
-          const { readPublicationStatus } = await import('./backend/content-publication-api');
-          const receipt = await readPublicationStatus(base, check.publicationId);
-          if (receipt?.id === id && ['live', 'pending', 'failed'].includes(receipt.status)) status = receipt.status;
-        } else {
-          const [{ createInternalStockApi }, { itemPublicationStatus }] = await Promise.all([
-            import('./backend/internal-stock-api'),
-            import('./item-commerce'),
-          ]);
-          const detail = await createInternalStockApi({ backendBaseUrl: base }).readPublication(check.variantId);
-          const operation = detail?.operationStatus ?? null;
-          if (
-            detail?.cmsSourceId === check.entryId &&
-            detail.collection === check.collection &&
-            (operation === 'needs_review' ||
-              ['live', 'pending', 'failed'].includes(detail.publicationStatus ?? '') ||
-              (operation === null && detail.availability === 'published'))
-          ) {
-            status = itemPublicationStatus(detail);
-          }
-        }
-      } catch {
-        return 'unconfirmed';
-      }
-      if (status !== 'pending' && status !== 'unconfirmed' && typeof window !== 'undefined')
-        window.dispatchEvent(new Event('staff:editorial-change'));
-      return status;
-    },
-  );
-}
-
-export function watchStaffPublicationCheck(
-  base: string,
-  check: Check,
-  report: (status: StaffPublicationCheckStatus) => void,
-): () => void {
-  const startedAt = Date.now();
-  const deadline = startedAt + 30 * 60_000;
-  let pending = check.status === 'pending';
-  let stopped = false;
-  let reading = false;
-  let nextCheckAt = startedAt;
-  let timer: number | undefined;
-
-  function stop() {
-    stopped = true;
-    window.clearTimeout(timer);
-    document.removeEventListener('visibilitychange', refresh);
-    window.removeEventListener('online', refresh);
-  }
-
-  function refresh() {
-    void poll();
-  }
-
-  async function poll() {
-    if (stopped || reading) return;
-    const now = Date.now();
-    if (now >= deadline) return stop();
-    window.clearTimeout(timer);
-    const available = canReadStaffWorkspace();
-    if (!available || now < nextCheckAt) {
-      timer = window.setTimeout(refresh, (available ? nextCheckAt : deadline) - now);
-      return;
-    }
-    reading = true;
-    const status = await readStaffPublicationCheck(base, check);
-    reading = false;
-    if (stopped) return;
-    report(status);
-    if (status === 'pending') pending = true;
-    if (status !== 'pending' && (status !== 'unconfirmed' || !pending)) return stop();
-    nextCheckAt = Math.min(now + (now - startedAt < 60_000 ? 2_000 : 30_000), deadline);
-    timer = window.setTimeout(refresh, Math.max(0, nextCheckAt - Date.now()));
-  }
-
-  document.addEventListener('visibilitychange', refresh);
-  window.addEventListener('online', refresh);
-  if (!canReadStaffWorkspace()) report('unconfirmed');
-  refresh();
-  return stop;
 }

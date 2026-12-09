@@ -174,6 +174,9 @@ const checkSchema = z.discriminatedUnion('kind', [
     collection: z.enum(['releases', 'distro']),
     status: z.enum(['pending', 'failed', 'needs_review']),
     variantId: z.string().regex(/^variant_[A-Za-z0-9_-]+$/),
+    // A stopped shop update names its operation, so Check again can verify it.
+    operationId: z.uuid().optional(),
+    reason: z.enum(['provider_outcome_unknown', 'identity_conflict', 'revision_conflict']).optional(),
   }),
 ]);
 const shipSchema = z.discriminatedUnion('kind', [
@@ -208,7 +211,7 @@ const recentlyDoneItemSchema = z.discriminatedUnion('kind', [
     kind: z.literal('check_resolved'),
     finishedAt,
     entry: entrySchema,
-    outcome: z.enum(['published', 'website_confirmed']),
+    outcome: z.enum(['published', 'verified', 'published_again', 'website_confirmed']),
   }),
   z.strictObject({
     kind: z.literal('orders_shipped'),

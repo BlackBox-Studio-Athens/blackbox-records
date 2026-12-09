@@ -23,6 +23,14 @@ import { DurableObject } from 'cloudflare:workers';
 import { CommerceRuntime } from './index';
 import { createHttpApp } from './interfaces/http/app';
 import { readStaffOrderSummary, readStaffRecentlyShipped } from './application/commerce/orders';
+import { verifyItemPublication } from './application/commerce/catalog-sync';
+import {
+  createPrismaClient,
+  D1CatalogOperationRepository,
+  PrismaStoreItemOptionRepository,
+  PrismaVariantStripeMappingRepository,
+} from './infrastructure/persistence/prisma';
+import { createStripeCatalogGateway } from './infrastructure/stripe';
 import {
   isSupportedCmsApiRequest,
   isCmsTokenExportRead,
@@ -69,6 +77,7 @@ import {
   publishedMediaPath,
   readBoundedText,
   readInventoryArtwork,
+  readItemPublicationWebsite,
   readPublicationCatalog,
   readNextRuntimePublication,
   readRevisionContent,
@@ -565,7 +574,35 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
       this.env.COMMERCE_DB,
       this.env.CMS_DB,
       productEnvironmentProfileFromBindings(this.env).workerDeploymentTarget,
+      (variantId, operationId) => this.verifyItemPublication(variantId, operationId),
     );
+  }
+
+  async verifyItemPublication(variantId: string, operationId: string) {
+    const environment = productEnvironmentProfileFromBindings(this.env).workerDeploymentTarget;
+    const prisma = createPrismaClient(this.env);
+    try {
+      return await verifyItemPublication(
+        {
+          environment,
+          journal: new D1CatalogOperationRepository(this.env.COMMERCE_DB),
+          catalog: new PrismaStoreItemOptionRepository(prisma),
+          mappings: new PrismaVariantStripeMappingRepository(prisma),
+          gateway: {
+            retrieveDefaultPrice: (productId) =>
+              createStripeCatalogGateway(this.env, { timeout: 3000, maxNetworkRetries: 0 }).retrieveDefaultPrice(
+                productId,
+              ),
+          },
+          readWebsite: (record, proof) =>
+            readItemPublicationWebsite(this.env.CMS_DB, this.env.MEDIA, environment, record, proof),
+        },
+        variantId,
+        operationId,
+      );
+    } finally {
+      await prisma.$disconnect();
+    }
   }
 
   async fetch(request: Request): Promise<Response> {

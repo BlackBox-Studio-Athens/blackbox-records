@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import StaffShell, { returnFromBreadcrumb, toggleOverlay, type ShellOverlay } from './StaffShell';
+import StaffShell, { newMenuLoader, returnFromBreadcrumb, toggleOverlay, type ShellOverlay } from './StaffShell';
 import { currentPlace, isGroupFolded, shellPlace, showsBreadcrumb } from './shell-places';
 
 it.each([
@@ -40,6 +40,21 @@ it('renders the New button before its menu loads', () => {
   );
   expect(html).toMatch(/<button[^>]*class="[^"]*staff-new[^"]*"[^>]*aria-haspopup="menu" aria-expanded="false"/);
   expect(html).not.toContain('role="menu"');
+});
+
+it('warms the New menu on hover without swapping the button, and shows it once on a click', async () => {
+  const load = vi.fn(async () => 'menu');
+  const show = vi.fn();
+  const menu = newMenuLoader(load, show);
+  menu.warm();
+  menu.warm();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(load).toHaveBeenCalledOnce();
+  expect(show).not.toHaveBeenCalled();
+  menu.open();
+  await vi.waitFor(() => expect(show).toHaveBeenCalledExactlyOnceWith('menu'));
+  expect(load).toHaveBeenCalledOnce();
 });
 
 it('leaves a breadcrumb click that an editor leave guard prevented', () => {
