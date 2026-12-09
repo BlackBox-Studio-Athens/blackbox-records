@@ -3,6 +3,7 @@ import { ContentPublicationError } from '../../lib/backend/content-publication-a
 import {
   dropUnpublishedSellingRuns,
   readSellingRuns,
+  splitKeptSellingRuns,
   runItemSteps,
   saveSellingRuns,
   type ItemRun,
@@ -98,4 +99,26 @@ it('drops kept selling steps when the batch fails, so a reload runs none of them
   phase = reviewPhase(phase, { type: 'status', operation: { id: request.id, status: 'failed', requestedAt: 1 } });
   expect(dropUnpublishedSellingRuns('', phase)).toBe(true);
   expect(readSellingRuns('')).toEqual({});
+});
+
+it('keeps a failed run from an earlier publish with its own item, never in the kept batch outcome', () => {
+  const earlier: ItemRun = {
+    ...run,
+    steps: [{ step: 'item', status: 'failed', message: 'The website update failed.' }],
+  };
+  const kept = { 'releases/barren-point': run, 'releases/earlier': earlier };
+  // With a kept batch, the failed run stays visible on its own row and the batch resumes its waiting items.
+  expect(splitKeptSellingRuns(kept, true)).toEqual({
+    waiting: { 'releases/barren-point': run },
+    earlier: { 'releases/earlier': earlier },
+  });
+  // The batch outcome counts only its own rows, so the earlier failure is not reported as the batch's retry.
+  let phase: ReviewPhase = reviewPhase(
+    { kind: 'reviewing', stale: false },
+    { type: 'submitted', request, runs: { 'news/a': { kind: 'content', title: 'A', status: 'updating' } } },
+  );
+  phase = reviewPhase(phase, { type: 'status', operation: { id: request.id, status: 'live', requestedAt: 1 } });
+  expect(barState(phase, false)).toEqual({ kind: 'settled', live: 1, failed: 0 });
+  // Without a kept batch, every kept run resumes as its own run, the failed one included.
+  expect(splitKeptSellingRuns(kept, false)).toEqual({ waiting: kept, earlier: {} });
 });

@@ -56,7 +56,27 @@ describe('OpenAPI documents', () => {
 
     expect(document.info.title).toBe('BlackBox Records Internal API');
     expect(document.openapi).toBe('3.1.0');
-    expect(Object.keys(document.paths ?? {})).toEqual(internalContractPaths);
+    expect(Object.keys(document.paths ?? {})).toEqual([...internalContractPaths, '/_emdash/api/blackbox/workspace']);
+    expect(document.paths?.['/_emdash/api/blackbox/workspace']?.get).toMatchObject({
+      operationId: 'readStaffWorkspace',
+      parameters: expect.arrayContaining([
+        { name: 'view', in: 'query', required: true, schema: { type: 'string', enum: ['record', 'changes'] } },
+      ]),
+      responses: {
+        200: {
+          content: {
+            'application/json': {
+              schema: {
+                anyOf: [
+                  { $ref: '#/components/schemas/StaffRecordResponse' },
+                  { $ref: '#/components/schemas/StaffReviewChangesResponse' },
+                ],
+              },
+            },
+          },
+        },
+      },
+    });
     expect(JSON.stringify(document).toLowerCase()).not.toContain('cache-control');
     expect(document.paths?.['/api/internal/']?.get?.operationId).toBe('getInternalApiDiscovery');
     expect(document.paths?.['/api/internal/variants/{variantId}/stock']?.get?.operationId).toBe('readVariantStock');

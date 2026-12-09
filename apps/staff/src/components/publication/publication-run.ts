@@ -230,6 +230,23 @@ export function readSellingRuns(base: string, scope: SellingRunScope = 'review')
 }
 
 /**
+ * Splits kept selling runs on a reload. A kept batch holds back only selling items that have not settled, since its
+ * request is forgotten before they start; a settled run belongs to an earlier publish and stays with its own item.
+ */
+export function splitKeptSellingRuns(runs: Readonly<Record<string, ItemRun>>, batchKept: boolean) {
+  const waiting: Record<string, ItemRun> = {};
+  const earlier: Record<string, ItemRun> = {};
+  for (const [rowKey, run] of Object.entries(runs)) {
+    const settled =
+      run.steps.every((step) => step.status === 'done') ||
+      run.steps.some((step) => step.status === 'failed' || step.status === 'review');
+    if (batchKept && settled) earlier[rowKey] = run;
+    else waiting[rowKey] = run;
+  }
+  return { waiting, earlier };
+}
+
+/**
  * Selling steps follow the content publication. When it fails, or is refused with nothing kept, they must never
  * run: not now, and not after a reload. Returns whether the saved runs were dropped.
  */

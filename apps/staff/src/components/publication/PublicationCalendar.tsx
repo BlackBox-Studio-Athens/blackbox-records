@@ -5,7 +5,7 @@ import { Input } from '../ui/input';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
 import { readPublicationCalendar, type ContentPublication } from '../../lib/backend/content-publication-api';
 import { contentSections } from '../../lib/content-sections';
-import { writeStaffLocation } from '../../lib/staff-navigation';
+import { onStaffPop, writeStaffLocation } from '../../lib/staff-navigation';
 import { acquireLenisModalLock } from '../../lib/lenis-scroll';
 import { publicationHistoryTitle } from './PublicationHistory';
 import PublicationDetails from './PublicationDetails';
@@ -46,8 +46,7 @@ export default function PublicationCalendar({ base }: { base: string }) {
     };
     restore();
     setReady(true);
-    window.addEventListener('popstate', restore);
-    return () => window.removeEventListener('popstate', restore);
+    return onStaffPop(restore);
   }, []);
   useEffect(() => {
     if (!ready) return;

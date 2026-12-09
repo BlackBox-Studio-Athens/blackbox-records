@@ -52,7 +52,8 @@
   min-width: 0;
   overflow: auto;
 }
-.staff-shell-main > main > astro-slot {
+.staff-shell-main > main > astro-slot,
+.staff-shell-main > main > .staff-screen {
   display: block;
   height: 100%;
 }

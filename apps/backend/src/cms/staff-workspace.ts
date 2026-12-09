@@ -3,6 +3,7 @@ import { ContentRepository } from 'emdash';
 import {
   changedPublicationFields,
   cmsContentSchemas,
+  contentMediaIds,
   DISTRO_GROUP_VALUES,
   isCmsCollection,
   sourceCollectionNames,
@@ -22,7 +23,12 @@ import {
 } from './price-drafts';
 import { readStaffPublicationChecks, readStaffRecentlyDone } from './staff-publication-checks';
 import { linkOrderRevision } from './staff-link-order';
-import { publicationTargetsSql, runtimePublicationCiRunFilter } from './publication-journal';
+import {
+  publicationTargetsSql,
+  readRecentRecordPublication,
+  runtimePublicationCiRunFilter,
+} from './publication-journal';
+import { readReleaseCatalogNumbers } from './release-catalog-numbers';
 
 const listCollections = z.enum(['releases', 'distro', 'artists', 'news', 'shows', 'navigation', 'socials']);
 
@@ -34,7 +40,7 @@ const reviewPositionSchema = z
   .strict();
 const querySchema = z
   .object({
-    view: z.enum(['changes', 'overview']).optional(),
+    view: z.enum(['changes', 'overview', 'record']).optional(),
     scope: z.enum(['all', 'website', 'catalog']).default('all'),
     variantId: z
       .string()
@@ -58,6 +64,7 @@ const entryChangesQuery = z.strictObject({
   collection: z.enum(['releases', 'distro']),
   id: querySchema.shape.id.unwrap(),
 });
+const recordQuery = entryChangesQuery.extend({ view: z.literal('record') });
 const pickerQuery = z.strictObject({
   view: z.literal('picker'),
   collection: listCollections,
@@ -87,6 +94,12 @@ type StaffWorkspaceDeps<OrderSummary = unknown> = {
   readPriceDrafts?: () => Promise<PriceDraftRecord[]>;
   readOrderSummary?: () => Promise<OrderSummary>;
   readRecentlyShipped?: Parameters<typeof readStaffRecentlyDone>[0]['readRecentlyShipped'];
+  readSellingDetail?: (variantId: string) => Promise<Read<unknown>>;
+  readRecordCommerce?: (variantId: string) => Promise<{
+    stock: Read<unknown>;
+    selling: Read<unknown>;
+    publication: Read<unknown>;
+  }>;
 };
 
 type Count = { total: true; count: number } | { total: false; atLeast: number };
@@ -507,10 +520,8 @@ async function changedReviewEntry<T extends ReviewCandidate>(
   return !changedFields || changedFields.length || hasPriceDraft ? { ...item, data } : null;
 }
 
-async function readSavedChanges(runtime: EmDashRuntime, db: D1Database, snapshot: ContentSnapshot | null) {
-  const accepted = new Map(snapshot?.records.map((item) => [`${item.collection}:${item.id}`, item]));
+async function readSavedCandidates(db: D1Database) {
   const entries: { section: CmsCollection; item: ReviewCandidate & { locale: string | null } }[] = [];
-  let complete = true;
   for (const section of Object.keys(sourceCollectionNames).filter(isCmsCollection)) {
     const remaining = reviewScanLimit - entries.length;
     // Keep EmDash's createdAt/id cursor order and lookahead without its unbounded COUNT query.
@@ -520,19 +531,21 @@ async function readSavedChanges(runtime: EmDashRuntime, db: D1Database, snapshot
         FROM ec_${section} WHERE deleted_at IS NULL ORDER BY created_at, id LIMIT ?`,
       )
       .bind(remaining + 1)
-      .all<{
-        id: string;
-        slug: string | null;
-        locale: string | null;
-        draftRevisionId: string | null;
-        liveRevisionId: string | null;
-      }>();
+      .all<Omit<ReviewCandidate, 'data'> & { locale: string | null }>();
     for (const item of candidates.slice(0, remaining)) entries.push({ section, item: { ...item, data: {} } });
-    if (candidates.length > remaining) {
-      complete = false;
-      break;
-    }
+    if (candidates.length > remaining) return { entries, complete: false };
   }
+  return { entries, complete: true };
+}
+
+async function readSavedChanges(
+  runtime: EmDashRuntime,
+  db: D1Database,
+  snapshotRead: Promise<ContentSnapshot | null>,
+  includeFirstEntries: boolean,
+) {
+  const [snapshot, { entries, complete }] = await Promise.all([snapshotRead, readSavedCandidates(db)]);
+  const accepted = new Map(snapshot?.records.map((item) => [`${item.collection}:${item.id}`, item]));
   const revisionTargets = entries.flatMap(({ section, item }) => {
     const revision = item.draftRevisionId ?? item.liveRevisionId;
     return revision && revision !== accepted.get(`${section}:${item.id}`)?.revisionId
@@ -569,6 +582,8 @@ async function readSavedChanges(runtime: EmDashRuntime, db: D1Database, snapshot
   const saved = classified.filter(
     ({ changed, priceTarget }) => changed || (priceTarget && priceDrafts.has(priceDraftKey(priceTarget))),
   );
+  const count: Count = complete ? { total: true, count: saved.length } : { total: false, atLeast: saved.length };
+  if (!includeFirstEntries) return { count, firstEntries: [] };
   const repository = new ContentRepository(runtime.db);
   const first = saved.slice(0, firstEntryLimit);
   const names = new Map<string, unknown>();
@@ -585,7 +600,6 @@ async function readSavedChanges(runtime: EmDashRuntime, db: D1Database, snapshot
     collection: section,
     title: String(changed?.data.title || names.get(`${section}:${item.id}`) || item.slug || item.id),
   }));
-  const count: Count = complete ? { total: true, count: saved.length } : { total: false, atLeast: saved.length };
   return { count, firstEntries };
 }
 
@@ -603,17 +617,20 @@ export async function readStaffWorkspace<OrderSummary>(
       },
       { status, headers },
     );
+  const recordInput = params.getAll('view').includes('record')
+    ? recordQuery.safeParse(Object.fromEntries(params))
+    : null;
+  if (recordInput && (!recordInput.success || params.size !== 3 || request.body))
+    return problem(400, 'A record read requires one collection and one entry ID.');
+  let snapshotRead: ReturnType<typeof loadSnapshot> | undefined;
+  const readSnapshot = () => (snapshotRead ??= loadSnapshot());
   if (params.getAll('view').includes('picker')) {
     const query = pickerQuery.safeParse(Object.fromEntries(params));
     if (!query.success || new Set(params.keys()).size !== params.size || request.body)
       return problem(400, 'Invalid picker search.');
     return Response.json({ success: true, data: await readStaffPicker(query.data, deps) }, { headers });
   }
-  if (params.getAll('view').includes('entry-changes')) {
-    const query = entryChangesQuery.safeParse(Object.fromEntries(params));
-    if (!query.success || params.size !== 3 || request.body)
-      return problem(400, 'Entry changes requires one collection and one entry ID.');
-    const { collection, id } = query.data;
+  async function entryChanges(collection: 'releases' | 'distro', id: string) {
     const entry = await readSource(async () => {
       const {
         results: [item],
@@ -626,10 +643,10 @@ export async function readStaffWorkspace<OrderSummary>(
         .all<Omit<ReviewCandidate, 'data'> & { locale: string | null }>();
       return item;
     });
-    if (entry.kind === 'unavailable') return Response.json(entry, { headers });
-    if (!entry.value) return problem(404, 'This catalog entry is unavailable.', 'not_found');
+    if (entry.kind === 'unavailable') return entry;
+    if (!entry.value) return null;
     const item = entry.value;
-    const result = await readSource(async () => {
+    return readSource(async () => {
       const target = { collection, recordId: id };
       const [snapshot, drafts] = await Promise.all([readSnapshot(), readStaffPriceDraftKeys(deps.runtime, [target])]);
       const priceDraft = drafts.has(priceDraftKey(target));
@@ -651,21 +668,30 @@ export async function readStaffWorkspace<OrderSummary>(
         priceDraft,
       };
     });
-    return Response.json(result, { headers });
   }
+  if (params.getAll('view').includes('entry-changes')) {
+    const query = entryChangesQuery.safeParse(Object.fromEntries(params));
+    if (!query.success || params.size !== 3 || request.body)
+      return problem(400, 'Entry changes requires one collection and one entry ID.');
+    const result = await entryChanges(query.data.collection, query.data.id);
+    return result
+      ? Response.json(result, { headers })
+      : problem(404, 'This catalog entry is unavailable.', 'not_found');
+  }
+  const savedChanges = (includeFirstEntries: boolean) =>
+    readSource(() => readSavedChanges(deps.runtime, deps.db, readSnapshot(), includeFirstEntries));
+  const toReviewCount = (read: Awaited<ReturnType<typeof savedChanges>>): Read<Count> =>
+    read.kind === 'ready' ? { kind: 'ready', value: read.value.count } : read;
   const summaryView = params.getAll('view').find((view) => view === 'todo' || view === 'review-count');
   if (summaryView) {
     if (params.size !== 1 || request.body)
       return problem(400, 'This workspace view accepts one view parameter and no body.');
     const snapshot = readSnapshot();
-    const changes = () => readSource(async () => readSavedChanges(deps.runtime, deps.db, await snapshot));
     if (summaryView === 'review-count') {
-      const read = await changes();
-      const count: Read<Count> = read.kind === 'ready' ? { kind: 'ready', value: read.value.count } : read;
-      return Response.json(count, { headers });
+      return Response.json(toReviewCount(await savedChanges(false)), { headers });
     }
     const [saved, orders, checks, recentlyDone] = await Promise.all([
-      changes(),
+      savedChanges(true),
       readSource(deps.readOrderSummary ?? (() => Promise.reject(new Error('Orders could not be loaded.')))),
       readSource(async () => readStaffPublicationChecks({ ...deps, snapshot: await snapshot })),
       readSource(() => readStaffRecentlyDone(deps)),
@@ -725,7 +751,7 @@ export async function readStaffWorkspace<OrderSummary>(
     collection = linked.sourceKind === 'release' ? 'releases' : 'distro';
     id = linked.cmsSourceId ?? linked.sourceId;
   }
-  async function readSnapshot() {
+  async function loadSnapshot() {
     const pointer = await readPublicationPointer(deps.bucket, deps.environment);
     const cached = deps.snapshotCache?.current;
     const snapshot = pointer
@@ -781,11 +807,60 @@ export async function readStaffWorkspace<OrderSummary>(
     return { pages, pending };
   }
   // Price drafts decorate the workspace; an unavailable draft store must not block editing or review.
-  const [snapshot, overviewData, drafts] = await Promise.all([
+  const recordSelection = recordInput?.success ? recordInput.data : undefined;
+  const recordRead =
+    recordSelection &&
+    deps.runtime.handleContentGet(recordSelection.collection, recordSelection.id, undefined, { includeDrafts: true });
+  const recordPublication =
+    recordSelection &&
+    readSource(() =>
+      readRecentRecordPublication(deps.db, deps.environment, recordSelection.collection, recordSelection.id),
+    );
+  const recordDetails = recordRead?.then(
+    async (result) => {
+      if (!result.success || result.data.item.id !== recordSelection?.id) return;
+      const release = recordSelection?.collection === 'releases';
+      const [catalogNumbers, coverMedia] = await Promise.all([
+        readSource(async () => (release ? readReleaseCatalogNumbers(deps.runtime, deps.db) : null)),
+        readSource(async () => {
+          const [mediaId] = contentMediaIds(result.data.item.data[release ? 'cover_image' : 'image']);
+          if (!mediaId) return null;
+          const media = await deps.runtime.handleMediaGet(mediaId);
+          if (!media.success || media.data.item.id !== mediaId) throw new Error('The cover media is unavailable.');
+          const { id, filename, storageKey, alt, width, height } = media.data.item;
+          return {
+            id,
+            filename,
+            storageKey,
+            alt,
+            ...(typeof width === 'number' ? { width } : {}),
+            ...(typeof height === 'number' ? { height } : {}),
+          };
+        }),
+      ]);
+      return { catalogNumbers, coverMedia };
+    },
+    () => undefined,
+  );
+  const recordCount = recordSelection && savedChanges(false).then(toReviewCount);
+  const [snapshot, overviewData, drafts, recordResult, recordChanges] = await Promise.all([
     readSnapshot(),
     overview ? readOverview() : undefined,
-    !overview && deps.readPriceDrafts ? deps.readPriceDrafts().catch(() => null) : [],
+    recordSelection
+      ? readStaffListPriceDrafts(deps.db, recordSelection.collection, [recordSelection.id])
+          .then((drafts) => [...drafts.values()])
+          .catch(() => null)
+      : !overview && deps.readPriceDrafts
+        ? deps.readPriceDrafts().catch(() => null)
+        : [],
+    recordRead,
+    recordSelection && entryChanges(recordSelection.collection, recordSelection.id),
   ]);
+  if (recordResult && (!recordResult.success || !recordChanges)) {
+    if (recordResult.success || recordResult.error.code === 'NOT_FOUND')
+      return problem(404, 'This catalog entry is unavailable.', 'not_found');
+    throw new Error('Selected content is unavailable.');
+  }
   const priceDraftsUnavailable = drafts === null;
   const priceDrafts = new Map((drafts ?? []).map((draft) => [`${draft.collection}:${draft.recordId}`, draft]));
   const review = query.data.view === 'changes';
@@ -795,53 +870,86 @@ export async function readStaffWorkspace<OrderSummary>(
       query.data.scope === 'all' ||
       (query.data.scope === 'catalog') === ['artists', 'releases', 'distro'].includes(section),
   );
-  // Each continuation scans at most 100 entries. Sparse pages retain the native cursor,
-  // so published entries never conceal drafts later in a collection.
   let reviewCursor: string | undefined;
   async function reviewPages() {
     const position = cursor ? reviewPositionSchema.parse(JSON.parse(cursor)) : { section: 0, cursor: undefined };
+    const acceptedByEntry = new Map(snapshot?.records.map((item) => [`${item.collection}:${item.id}`, item]));
     const pages = [];
     let found = 0;
-    for (let reads = 0; position.section < sections.length && found < limit && reads < 4; reads++) {
+    while (position.section < sections.length) {
       const section = sections[position.section];
-      const result = await deps.runtime.handleContentList(section, {
-        limit: limit - found,
-        cursor: position.cursor,
-        q,
-        orderBy: 'createdAt',
-        order: 'asc',
-      });
+      const readBatch = (size: number) =>
+        deps.runtime.handleContentList(section, {
+          limit: size,
+          cursor: position.cursor,
+          q,
+          orderBy: 'createdAt',
+          order: 'asc',
+        });
+      const result = await readBatch(100);
       if (!result.success) throw new Error('Changes could not be loaded.');
-      const items = [];
-      for (const item of result.data.items) {
-        const accepted = snapshot?.records.find((entry) => entry.collection === section && entry.id === item.id);
-        const changed = await changedReviewEntry(
-          section,
-          item,
-          accepted,
-          async (id) => {
-            const revision = await deps.runtime.handleRevisionGet(id);
-            if (
-              !revision.success ||
-              revision.data.item.entryId !== item.id ||
-              revision.data.item.collection !== section
-            )
-              throw new Error('Saved changes could not be loaded.');
-            return readRevisionContent(deps.runtime, revision.data.item);
-          },
-          priceDrafts.has(`${section}:${item.id}`),
-        );
-        if (changed) items.push(changed);
-      }
+      const items: typeof result.data.items = [];
       pages.push({ section, items, nextCursor: undefined });
-      found += items.length;
-      if (result.data.nextCursor) position.cursor = result.data.nextCursor;
-      else {
+      let index = 0;
+      scan: while (index < result.data.items.length) {
+        const candidates = result.data.items.slice(index, index + limit + 1 - found);
+        const revisions = await readStaffReviewRevisions(
+          deps.runtime,
+          deps.db,
+          new Map(
+            candidates.flatMap((item) => {
+              const revision = item.draftRevisionId ?? item.liveRevisionId;
+              return revision && revision !== acceptedByEntry.get(`${section}:${item.id}`)?.revisionId
+                ? [[revision, { collection: section, entryId: item.id, locale: item.locale ?? null }] as const]
+                : [];
+            }),
+          ),
+        );
+        for (const item of candidates) {
+          const itemIndex = index++;
+          const key = `${section}:${item.id}`;
+          const changed = await changedReviewEntry(
+            section,
+            item,
+            acceptedByEntry.get(key),
+            async (id) => {
+              const stored = revisions.get(id);
+              if (stored?.entryId === item.id && stored.collection === section) return stored.data;
+              const revision = await deps.runtime.handleRevisionGet(id);
+              if (
+                !revision.success ||
+                revision.data.item.entryId !== item.id ||
+                revision.data.item.collection !== section
+              )
+                throw new Error('Saved changes could not be loaded.');
+              return readRevisionContent(deps.runtime, revision.data.item);
+            },
+            priceDrafts.has(key),
+          );
+          if (!changed) continue;
+          if (found === limit) {
+            // Use EmDash's keyset cursor to resume just before this confirmed change.
+            if (itemIndex > 0) {
+              const prefix = await readBatch(itemIndex);
+              if (!prefix.success) throw new Error('Changes could not be loaded.');
+              if (!prefix.data.nextCursor) break scan;
+              position.cursor = prefix.data.nextCursor;
+            }
+            reviewCursor = JSON.stringify(position);
+            return pages;
+          }
+          items.push(changed);
+          found++;
+        }
+      }
+      if (result.data.nextCursor) {
+        if (result.data.nextCursor === position.cursor) throw new Error('Content cursor did not advance.');
+        position.cursor = result.data.nextCursor;
+      } else {
         position.section++;
         position.cursor = undefined;
       }
     }
-    if (position.section < sections.length) reviewCursor = JSON.stringify(position);
     return pages;
   }
   const pages = overviewData
@@ -851,9 +959,9 @@ export async function readStaffWorkspace<OrderSummary>(
       : await Promise.all(
           sections.map(async (section) => {
             if (id) {
-              const result = await deps.runtime.handleContentGet(section, id);
+              const result = recordResult ?? (await deps.runtime.handleContentGet(section, id));
               if (!result.success) throw new Error('Selected content is unavailable.');
-              return { section, items: [result.data.item], nextCursor: undefined };
+              return { section, items: [{ ...result.data.item }], nextCursor: undefined };
             }
             const groups = DISTRO_GROUP_VALUES.filter(
               (value) =>
@@ -922,57 +1030,80 @@ export async function readStaffWorkspace<OrderSummary>(
             return { section, ...result.data };
           }),
         );
-  for (const page of pages.filter(() => !overview && !review)) {
-    for (const item of page.items) {
-      // Ordered links list their saved order, so Move up/down works from the draft, not the live order.
-      const draftOrder =
-        ['navigation', 'socials'].includes(page.section) &&
-        !!item.draftRevisionId &&
-        item.draftRevisionId !== item.liveRevisionId;
-      if (page.section !== 'releases' && !draftOrder && (item.liveRevisionId || !item.draftRevisionId)) continue;
-      const revisionId = item.draftRevisionId ?? item.liveRevisionId;
-      if (!revisionId) continue;
-      const revision = await deps.runtime.handleRevisionGet(revisionId);
-      if (!revision.success || revision.data.item.entryId !== item.id || revision.data.item.collection !== page.section)
-        throw new Error('Saved content is unavailable.');
-      const data = await readRevisionContent(deps.runtime, revision.data.item);
-      item.data = item.liveRevisionId && !draftOrder ? { ...item.data, artist: data.artist } : data;
-    }
+  async function projectSavedContent() {
+    if (overview || review) return;
+    for (const page of pages)
+      for (const item of page.items) {
+        // Ordered links list their saved order, so Move up/down works from the draft, not the live order.
+        const draftOrder =
+          ['navigation', 'socials'].includes(page.section) &&
+          !!item.draftRevisionId &&
+          item.draftRevisionId !== item.liveRevisionId;
+        if (page.section !== 'releases' && !draftOrder && (item.liveRevisionId || !item.draftRevisionId)) continue;
+        const revisionId = item.draftRevisionId ?? item.liveRevisionId;
+        if (!revisionId) continue;
+        const revision = await deps.runtime.handleRevisionGet(revisionId);
+        if (
+          !revision.success ||
+          revision.data.item.entryId !== item.id ||
+          revision.data.item.collection !== page.section
+        )
+          throw new Error('Saved content is unavailable.');
+        const data = await readRevisionContent(deps.runtime, revision.data.item);
+        item.data = item.liveRevisionId && !draftOrder ? { ...item.data, artist: data.artist } : data;
+      }
   }
   const artistNames = new Map(
     snapshot?.records
       .filter((entry) => entry.collection === 'artists')
       .map((entry) => [entry.id, String(entry.data.title ?? '')]),
   );
-  if (!overview && !review && pages.some((page) => page.section === 'releases')) {
-    const artists = await deps.runtime.handleContentList('artists', {
-      limit: 100,
-      orderBy: 'updatedAt',
-      order: 'desc',
-    });
-    if (artists.success)
-      for (const artist of artists.data.items) {
-        let data = artist.data;
-        if (!artist.liveRevisionId && artist.draftRevisionId) {
-          const revision = await deps.runtime.handleRevisionGet(artist.draftRevisionId);
-          if (
-            !revision.success ||
-            revision.data.item.entryId !== artist.id ||
-            revision.data.item.collection !== 'artists'
-          )
-            throw new Error('Saved Artist is unavailable.');
-          data = await readRevisionContent(deps.runtime, revision.data.item);
-        }
-        artistNames.set(artist.id, String(data.title ?? ''));
+  async function readArtistTitle(): Promise<Read<string | null>> {
+    await projectSavedContent();
+    if (overview || review || !pages.some((page) => page.section === 'releases')) return { kind: 'ready', value: null };
+    const artistIds = [
+      ...new Set(
+        pages.flatMap((page) =>
+          page.items
+            .map(({ data }) => data.artist)
+            .filter((artist): artist is string => typeof artist === 'string' && artist.length > 0),
+        ),
+      ),
+    ];
+    async function readArtist(artistId: string) {
+      const result = await deps.runtime.handleContentGet('artists', artistId, undefined, { includeDrafts: true });
+      if (!result.success || result.data.item.id !== artistId) return null;
+      const artist = result.data.item;
+      let data = artist.liveData ?? artist.data;
+      if (!artist.liveRevisionId && artist.draftRevisionId) {
+        const revision = await deps.runtime.handleRevisionGet(artist.draftRevisionId);
+        if (
+          !revision.success ||
+          revision.data.item.entryId !== artist.id ||
+          revision.data.item.collection !== 'artists'
+        )
+          throw new Error('Saved Artist is unavailable.');
+        data = await readRevisionContent(deps.runtime, revision.data.item);
       }
+      artistNames.set(artist.id, String(data.title ?? ''));
+      return String(artist.data.title ?? artist.slug ?? '');
+    }
+    const [selectedArtist] = artistIds;
+    if (recordSelection && selectedArtist)
+      return readSource(async () => {
+        const title = await readArtist(selectedArtist);
+        if (title === null) throw new Error('The linked Artist is unavailable.');
+        return title;
+      });
+    await Promise.all(artistIds.map(readArtist));
+    return { kind: 'ready', value: null };
   }
-  const pending = overviewData?.pending ?? (await readPending(pages));
   const identities = pages.flatMap((page) =>
     page.items.flatMap((item) => [item.id, item.slug]).filter((value): value is string => typeof value === 'string'),
   );
-  const catalog =
+  const catalogRead =
     !overview && identities.length
-      ? await deps.commerce
+      ? deps.commerce
           .prepare(
             `SELECT c.cmsSourceId, c.sourceId, c.sourceKind, c.variantId, c.storeItemSlug, c.itemType, c.catalogAvailability, c.catalogRevision,
     s.quantity, s.onlineQuantity, s.revision AS stockRevision, p.amountMinor, p.currencyCode, p.freshUntil
@@ -982,11 +1113,34 @@ export async function readStaffWorkspace<OrderSummary>(
     WHERE c.cmsSourceId IN (SELECT value FROM json_each(?)) OR c.sourceId IN (SELECT value FROM json_each(?)) LIMIT 100`,
           )
           .bind(JSON.stringify(identities), JSON.stringify(identities))
-          .all()
-      : { results: [] };
-  const openPreorders = new Set(
-    catalog.results.length ? (await deps.readOpenPreorders()).map((item) => item.storeItemSlug) : [],
-  );
+          .all<Record<string, unknown> & { variantId: string }>()
+      : Promise.resolve({ results: [] });
+  function findSelling(
+    catalog: Awaited<typeof catalogRead>,
+    section: string,
+    item: { id: string; slug: string | null },
+  ) {
+    const kind = section === 'releases' ? 'release' : section === 'distro' ? 'distro' : '';
+    return catalog.results.find(
+      (entry) => entry.sourceKind === kind && (entry.cmsSourceId === item.id || entry.sourceId === item.slug),
+    );
+  }
+  const readRecordCommerce = deps.readRecordCommerce;
+  const [pending, catalog, artistTitle, openPreorders, commerce] = await Promise.all([
+    overviewData?.pending ?? readPending(pages),
+    catalogRead,
+    readArtistTitle(),
+    catalogRead.then(
+      async ({ results }) =>
+        new Set(results.length ? (await deps.readOpenPreorders()).map((item) => item.storeItemSlug) : []),
+    ),
+    recordSelection && recordResult?.success && readRecordCommerce
+      ? catalogRead.then(async (catalog) => {
+          const variantId = findSelling(catalog, recordSelection.collection, recordResult.data.item)?.variantId;
+          return typeof variantId === 'string' ? { variantId, ...(await readRecordCommerce(variantId)) } : null;
+        })
+      : null,
+  ]);
   const items = pages.flatMap((page) =>
     page.items.map((item) => {
       const accepted = snapshot?.records.find((entry) => entry.collection === page.section && entry.id === item.id);
@@ -1001,10 +1155,7 @@ export async function readStaffWorkspace<OrderSummary>(
           : accepted.revisionId === revisionId
             ? 'published'
             : 'changes';
-      const kind = page.section === 'releases' ? 'release' : page.section === 'distro' ? 'distro' : '';
-      const selling = catalog.results.find(
-        (entry) => entry.sourceKind === kind && (entry.cmsSourceId === item.id || entry.sourceId === item.slug),
-      );
+      const selling = findSelling(catalog, page.section, item);
       return {
         ...item,
         collection: page.section,
@@ -1017,17 +1168,57 @@ export async function readStaffWorkspace<OrderSummary>(
       };
     }),
   );
+  if (recordResult?.success && recordChanges && recordCount) {
+    const workspace = items[0]!;
+    const record = {
+      ...recordResult.data,
+      item:
+        recordSelection?.collection === 'releases'
+          ? { ...recordResult.data.item, data: { ...recordResult.data.item.data, artist: workspace.data.artist } }
+          : recordResult.data.item,
+    };
+    const [details, count, publicationSummary] = await Promise.all([recordDetails, recordCount, recordPublication]);
+    return Response.json(
+      {
+        success: true,
+        data: {
+          record,
+          workspace,
+          entryChanges: recordChanges,
+          reviewCount: count,
+          publicationSummary: publicationSummary ?? { kind: 'unavailable' },
+          artistTitle,
+          catalogNumbers: details?.catalogNumbers ?? { kind: 'unavailable' },
+          coverMedia: details?.coverMedia ?? { kind: 'unavailable' },
+          ...(priceDraftsUnavailable ? { priceDraftsUnavailable: true } : {}),
+          commerce,
+        },
+      },
+      { headers },
+    );
+  }
+  const reviewItems = review
+    ? await Promise.all(
+        items.map(async (item) => {
+          const variantId = item.selling?.variantId;
+          if (typeof variantId !== 'string') return item;
+          const sellingDetail = await deps.readSellingDetail?.(variantId).catch(() => undefined);
+          return { ...item, sellingDetail: sellingDetail ?? { kind: 'unavailable' as const } };
+        }),
+      )
+    : undefined;
   return Response.json(
     {
       success: true,
       data: {
         items:
-          collection || review
+          reviewItems ??
+          (collection
             ? items
             : items
                 .filter((item) => item.publicationState !== 'published')
                 .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
-                .slice(0, 20),
+                .slice(0, 20)),
         nextCursor: review ? reviewCursor : pages[0]?.nextCursor,
         ...(priceDraftsUnavailable ? { priceDraftsUnavailable: true } : {}),
       },

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ExternalLink, MoreHorizontal, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { changedPublicationFields, type PublicationReview } from '@blackbox/content-model';
-import { staffPages, writeStaffLocation } from '../../lib/staff-navigation';
+import { onStaffPop, openStaffPage, staffPages, writeStaffLocation } from '../../lib/staff-navigation';
+import { readChangesPage } from './review-reads';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '../ui/input-group';
@@ -17,8 +18,8 @@ import {
   type EditorialRecord,
 } from '../../lib/backend/editorial-api';
 import { readPublicationReview } from '../../lib/backend/content-publication-api';
-import { createInternalStockApi } from '../../lib/backend/internal-stock-api';
-import { readStaffQuery, useStaffRead } from '../../lib/staff-query';
+import { createInternalStockApi, type CatalogSellingDetail } from '../../lib/backend/internal-stock-api';
+import { freshData, freshOnly, fromFresh, readStaffQuery, screenData, useStaffRead } from '../../lib/staff-query';
 import { contentSections, type ContentSection } from '../../lib/content-sections';
 import { scrollWithLenis } from '../../lib/lenis-scroll';
 import {
@@ -36,8 +37,10 @@ import {
   restorePublication,
   type PublicationSelectionItem,
 } from './publication-selection';
-import ContentPreview from './ContentPreview';
 import { EntryComparison, publicationFieldLabel } from './PublicationComparison';
+
+// The preview tab loads its code when a member opens it, not with the page.
+const ContentPreview = lazy(() => import('./ContentPreview'));
 import { publicationRefusal, refusalActionLabel, type RefusalAction } from './publication-refusal';
 import {
   phaseRuns,
@@ -51,6 +54,7 @@ import {
   dropUnpublishedSellingRuns,
   readSellingRuns,
   runItemSteps,
+  splitKeptSellingRuns,
   saveSellingRuns,
   type ItemRun,
 } from './publication-run';
@@ -119,6 +123,7 @@ export default function WebsiteChanges({ base }: { base: string }) {
   const [message, setMessage] = useState('');
   const [priceDraftsUnavailable, setPriceDraftsUnavailable] = useState(false);
   const [review, setReview] = useState<PublicationReview | null>(null);
+  const reviewedAt = useRef(0);
   const [reviewing, setReviewing] = useState(false);
   const [reviewNonce, setReviewNonce] = useState(0);
   const [paneReview, setPaneReview] = useState<PaneReview | null>(null);
@@ -159,6 +164,9 @@ export default function WebsiteChanges({ base }: { base: string }) {
   );
   const request = retainedRequest(phase);
   const runs = phaseRuns(phase);
+  // A run from an earlier publish shows on its own row but never counts in the kept batch's outcome.
+  const [earlierRuns, setEarlierRuns] = useState<RowRuns>({});
+  const shownRuns: RowRuns = { ...earlierRuns, ...runs };
   const running = Object.keys(runs).length > 0;
   const settledRun = running && barState(phase, false).kind === 'settled';
   const locked = running && !settledRun;
@@ -175,22 +183,16 @@ export default function WebsiteChanges({ base }: { base: string }) {
     const read = ++sequence.current;
     setLoading(true);
     try {
-      const params = new URLSearchParams({ view: 'changes', scope, q: query });
-      const found: EditorialRecord[] = [];
-      let draftsUnavailable = false;
-      let continuation = cursor || undefined;
-      do {
-        params.set('limit', String(25 - found.length));
-        if (continuation) params.set('cursor', continuation);
-        else params.delete('cursor');
-        const result = await readStaffQuery(['website-changes', base, params.toString()], () =>
-          editorialRequest<EditorialList<EditorialRecord>>(base, `blackbox/workspace?${params}`),
-        );
-        if (read !== sequence.current) return;
-        found.push(...result.items);
-        draftsUnavailable ||= !!result.priceDraftsUnavailable;
-        continuation = result.nextCursor;
-      } while (continuation && found.length < 25);
+      const changes = await readChangesPage(
+        (params) =>
+          readStaffQuery(['website-changes', base, params], () =>
+            editorialRequest<EditorialList<EditorialRecord>>(base, `blackbox/workspace?${params}`),
+          ),
+        { scope, q: query, cursor },
+        () => read === sequence.current,
+      );
+      if (!changes) return;
+      const { items: found, next: continuation, draftsUnavailable } = changes;
       const onPage = new Set(found.map(key));
       const extra = new Map<string, EditorialRecord | 'failed'>();
       await Promise.all(
@@ -243,12 +245,22 @@ export default function WebsiteChanges({ base }: { base: string }) {
       return next;
     });
     const api = createInternalStockApi({ backendBaseUrl: base });
-    for (const item of selling)
-      void api
-        .readSelling(item.selling!.variantId)
-        .then((readiness): Commerce => ({ status: 'ready', state: sellingState(item, readiness) }))
-        .catch((): Commerce => ({ status: 'unavailable' }))
-        .then((read) => mounted.current && setCommerce((current) => new Map(current).set(key(item), read)));
+    for (const item of selling) {
+      // A changes row carries its selling state; a row read on its own (off the page) reads it separately.
+      const detail = item.sellingDetail;
+      void (
+        detail
+          ? Promise.resolve<Commerce>(
+              detail.kind === 'ready'
+                ? { status: 'ready', state: sellingState(item, detail.value as CatalogSellingDetail) }
+                : { status: 'unavailable' },
+            )
+          : api
+              .readSelling(item.selling!.variantId)
+              .then((readiness): Commerce => ({ status: 'ready', state: sellingState(item, readiness) }))
+              .catch((): Commerce => ({ status: 'unavailable' }))
+      ).then((read) => mounted.current && setCommerce((current) => new Map(current).set(key(item), read)));
+    }
   }
 
   const selectedKeys = new Set(selection.map(key));
@@ -267,7 +279,7 @@ export default function WebsiteChanges({ base }: { base: string }) {
       const [collection = '', recordId = ''] = rowKey.split('/');
       return { key: rowKey, collection, recordId, title: row.title, item: null };
     }),
-    ...Object.entries(runs).map(([rowKey, run]) => {
+    ...Object.entries(shownRuns).map(([rowKey, run]) => {
       const [collection = '', recordId = ''] = rowKey.split('/');
       return { key: rowKey, collection, recordId, title: run.title, item: null };
     }),
@@ -372,6 +384,8 @@ export default function WebsiteChanges({ base }: { base: string }) {
   const tickedReady = placed.filter(({ row, placement }) => placement.group === 'ready' && selectedKeys.has(row.key));
   const publishable = tickedReady.filter(({ row }) => reviewEntries.has(row.key));
   const reviewCurrent = !reviewing && phase.kind === 'reviewing' && !!review;
+  // The review shown while a new one is read is cached; Publish takes only the fresh one.
+  const reviewRead = review && screenData(review, reviewedAt.current, !reviewCurrent);
 
   // Ready changes start ticked, except the ones the member unticked in this visit.
   useEffect(() => {
@@ -434,6 +448,7 @@ export default function WebsiteChanges({ base }: { base: string }) {
       })
         .then((next) => {
           if (read !== reviewSequence.current) return;
+          reviewedAt.current = Date.now();
           setReview(next);
           dispatch({ type: 'reviewed' });
         })
@@ -459,8 +474,16 @@ export default function WebsiteChanges({ base }: { base: string }) {
   }, []);
 
   useEffect(() => {
-    if (dropUnpublishedSellingRuns(base, phase)) sellingTargets.current = {};
+    if (!dropUnpublishedSellingRuns(base, phase)) return;
+    sellingTargets.current = {};
+    setEarlierRuns({});
   }, [phase]);
+
+  function replaceSellingRuns(next: Record<string, ItemRun>) {
+    sellingTargets.current = next;
+    saveSellingRuns(base, next);
+    setEarlierRuns({});
+  }
 
   function sellingRow(run: ItemRun): RowRun {
     return { kind: 'selling', title: run.title, steps: run.steps };
@@ -499,7 +522,8 @@ export default function WebsiteChanges({ base }: { base: string }) {
 
   // Two clicks: the ticked ready changes are already reviewed, so Publish sends them at once.
   async function publish() {
-    if (!review || !reviewCurrent || !publishable.length || submitting) return;
+    const reviewed = freshOnly(reviewRead);
+    if (!reviewed || !publishable.length || submitting) return;
     memberAction.current = true;
     const targets: Record<string, ItemRun> = {};
     for (const { row } of publishable) {
@@ -515,8 +539,7 @@ export default function WebsiteChanges({ base }: { base: string }) {
           : ({ kind: 'content', title: row.title, status: 'waiting' } satisfies RowRun),
       ]),
     );
-    sellingTargets.current = targets;
-    saveSellingRuns(base, targets);
+    replaceSellingRuns(targets);
     if (!batch.length) {
       dispatch({ type: 'started', runs: start });
       return void runSelling();
@@ -526,29 +549,25 @@ export default function WebsiteChanges({ base }: { base: string }) {
     let sent = false;
     try {
       sent = await send(
-        {
+        fromFresh(reviewed, (fresh) => ({
           id,
-          baseline: review.baseline,
+          baseline: fresh.baseline,
           records: batch.map(({ row }) => {
             const entry = reviewEntries.get(row.key)!;
             return { collection: entry.collection, recordId: entry.recordId, expectedRevision: entry.expectedRevision };
           }),
-        },
+        })),
         start,
       );
     } finally {
       setSubmitting(false);
       // A batch the server will never run leaves its selling items unstarted.
-      if (!sent && keptRequestId(base) !== id) {
-        sellingTargets.current = {};
-        saveSellingRuns(base, {});
-      }
+      if (!sent && keptRequestId(base) !== id) replaceSellingRuns({});
     }
   }
 
   function startOver() {
-    sellingTargets.current = {};
-    saveSellingRuns(base, {});
+    replaceSellingRuns({});
     setParked(new Map());
     setPaneReview(null);
     dispatch({ type: 'reviewed' });
@@ -569,8 +588,9 @@ export default function WebsiteChanges({ base }: { base: string }) {
       includeDependencies(review?.dependencies ?? []);
     } else if (action === 'open-entry') {
       const target = placed.find(({ placement }) => placement.group === 'blocked') ?? publishable[0];
-      if (target) location.assign(entryHref(target.row));
-    } else if (action === 'retry' && request) void send(request);
+      if (target) openStaffPage(entryHref(target.row));
+    } // Retry resends the kept request unchanged; the Worker checks its revisions again.
+    else if (action === 'retry' && request) void send(freshData(request));
     else if (action === 'sign-in') location.reload();
     else if (request) void polling.check();
     else startOver();
@@ -578,7 +598,7 @@ export default function WebsiteChanges({ base }: { base: string }) {
 
   function actOnRow(rowKey: string, action: RefusalAction | null | undefined) {
     memberAction.current = true;
-    if (action === 'open-entry') location.assign(entryHref(rows.find((row) => row.key === rowKey)!));
+    if (action === 'open-entry') openStaffPage(entryHref(rows.find((row) => row.key === rowKey)!));
     else if (action === 'sign-in') location.reload();
     // Review again reads the changes afresh, so a changed draft gets its new revision.
     else if (action === 'include-dependency' || action === 'review-again') startOver();
@@ -605,11 +625,11 @@ export default function WebsiteChanges({ base }: { base: string }) {
       const saved = readSelection(base);
       setSelection(saved);
       // A reload resumes the run where it stood: the batch by its kept request, selling items by their kept steps.
-      sellingTargets.current = readSellingRuns(base);
-      const sellingRows = Object.fromEntries(
-        Object.entries(sellingTargets.current).map(([rowKey, run]) => [rowKey, sellingRow(run)]),
-      );
       const retained = restorePublication(base);
+      sellingTargets.current = readSellingRuns(base);
+      const { waiting, earlier } = splitKeptSellingRuns(sellingTargets.current, !!retained);
+      setEarlierRuns(Object.fromEntries(Object.entries(earlier).map(([rowKey, run]) => [rowKey, sellingRow(run)])));
+      const sellingRows = Object.fromEntries(Object.entries(waiting).map(([rowKey, run]) => [rowKey, sellingRow(run)]));
       if (retained) {
         const contentRows = Object.fromEntries(
           retained.records.map((record): [string, RowRun] => [
@@ -636,12 +656,12 @@ export default function WebsiteChanges({ base }: { base: string }) {
       });
     }
     setReady(true);
-    window.addEventListener('popstate', restore);
+    const stopFollowing = onStaffPop(restore);
     window.addEventListener('pageshow', restore);
     return () => {
       mounted.current = false;
       media.removeEventListener('change', updatePhone);
-      window.removeEventListener('popstate', restore);
+      stopFollowing();
       window.removeEventListener('pageshow', restore);
     };
   }, [base]);
@@ -694,8 +714,12 @@ export default function WebsiteChanges({ base }: { base: string }) {
   }
 
   const decisions = placed.filter(({ placement }) => placement.group === 'decision');
-  const readyRows = placed.filter(({ row, placement }) => (running ? row.key in runs : placement.group === 'ready'));
-  const blockedRows = placed.filter(({ row, placement }) => placement.group === 'blocked' && !(row.key in runs));
+  const readyRows = placed.filter(({ row, placement }) =>
+    running ? row.key in shownRuns : placement.group === 'ready',
+  );
+  const blockedRows = placed.filter(
+    ({ row, placement }) => placement.group === 'blocked' && !(running && row.key in shownRuns),
+  );
   const shownCount = decisions.length + readyRows.length + blockedRows.length;
   const activeRow = rows.find((row) => row.key === active) ?? decisions[0]?.row ?? readyRows[0]?.row ?? rows[0];
 
@@ -792,7 +816,7 @@ export default function WebsiteChanges({ base }: { base: string }) {
     const single = paneReview?.key === row.key ? paneReview : null;
     const shown = ticked && review ? review : single && 'review' in single ? single.review : null;
     const entry = shown?.entries.find((candidate) => key(candidate) === row.key);
-    const rowRun = runs[row.key];
+    const rowRun = shownRuns[row.key];
     const read = commerce.get(row.key);
     const draft = row.item?.priceDraft;
     // The preview shows the publishable selection together, so a release and its new artist render resolved.
@@ -848,25 +872,27 @@ export default function WebsiteChanges({ base }: { base: string }) {
               <span>Preview</span>
               <strong>{preview.title}</strong>
             </div>
-            <ContentPreview
-              key={`${key(preview)}:${previewReview.entries.length}`}
-              base={base}
-              collection={preview.collection as ContentSection}
-              id={preview.recordId}
-              slug={preview.slug}
-              data={{}}
-              publication={{
-                baseline: previewReview.baseline,
-                records: previewReview.entries.map(({ collection, recordId, expectedRevision }) => ({
-                  collection,
-                  recordId,
-                  expectedRevision,
-                })),
-              }}
-              active
-              dirty={false}
-              valid={!entry.issues.length}
-            />
+            <Suspense fallback={null}>
+              <ContentPreview
+                key={`${key(preview)}:${previewReview.entries.length}`}
+                base={base}
+                collection={preview.collection as ContentSection}
+                id={preview.recordId}
+                slug={preview.slug}
+                data={{}}
+                publication={{
+                  baseline: previewReview.baseline,
+                  records: previewReview.entries.map(({ collection, recordId, expectedRevision }) => ({
+                    collection,
+                    recordId,
+                    expectedRevision,
+                  })),
+                }}
+                active
+                dirty={false}
+                valid={!entry.issues.length}
+              />
+            </Suspense>
           </div>
         ) : (
           <div className="rv-diff">
@@ -1210,7 +1236,7 @@ export default function WebsiteChanges({ base }: { base: string }) {
                   <span className="rv-group-count">{readyRows.length}</span>
                 </h3>
                 {readyRows.map(({ row }) => {
-                  const rowRun = runs[row.key];
+                  const rowRun = shownRuns[row.key];
                   const failedStep =
                     rowRun?.kind === 'selling'
                       ? rowRun.steps.find((step) => step.status === 'failed' || step.status === 'review')

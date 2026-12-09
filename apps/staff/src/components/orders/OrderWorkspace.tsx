@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import StaffBack from '../../lib/StaffBack';
 import {
+  onStaffPop,
   rememberStaffPosition,
   restoreStaffPosition,
   returnStaffTask,
@@ -22,13 +23,14 @@ import {
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { createInternalOrderApi, type InternalOrder, type OrderStatus } from './internal-order-api';
-import { useStaffRead } from '../../lib/staff-query';
+import { freshOnly, useStaffRead } from '../../lib/staff-query';
 import { scrollWithLenis } from '../../lib/lenis-scroll';
 import {
   activeOrderFilters,
   createOrderWorkspace,
   orderListLocation,
   orderListView,
+  orderScreenData,
   parseOrderListLocation,
   toShipFilters,
   type OrderListFilters,
@@ -71,10 +73,10 @@ export default function OrderWorkspace({ backendBaseUrl }: { backendBaseUrl: str
       );
     };
     followUrl();
-    window.addEventListener('popstate', followUrl);
+    const stopFollowing = onStaffPop(followUrl);
     return () => {
       workspace.invalidate();
-      window.removeEventListener('popstate', followUrl);
+      stopFollowing();
     };
   }, [workspace]);
 
@@ -409,7 +411,13 @@ export default function OrderWorkspace({ backendBaseUrl }: { backendBaseUrl: str
             order={state.detail.data}
             onSetDispatch={
               state.session
-                ? (shipped, sendEmail, carrier) => workspace.setDispatch(shipped, sendEmail, carrier)
+                ? async (shipped, sendEmail, carrier) => {
+                    // A change starts only from the order's fresh read, never from the one shown while it reads.
+                    const order = freshOnly(orderScreenData(state.detail));
+                    return order
+                      ? workspace.setDispatch(order, shipped, sendEmail, carrier)
+                      : 'Wait for this order to finish reading, then try again.';
+                  }
                 : undefined
             }
           />

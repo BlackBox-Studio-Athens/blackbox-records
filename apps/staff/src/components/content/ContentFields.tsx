@@ -1,7 +1,6 @@
 import TracklistFields from './TracklistFields';
 import LineupFields, { type LineupEntry } from './LineupFields';
 import BandcampField, { type BandcampWait } from './BandcampField';
-import CountryPicker from './CountryPicker';
 import { draftDistroTracklist } from './collection-cards';
 import { artistLinkNames, genreSuggestions } from '@blackbox/content-model';
 import {
@@ -13,7 +12,16 @@ import {
   type LinkService,
   type Tracklist,
 } from '@blackbox/content-model';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ComponentType,
+} from 'react';
 import {
   ABOUT_STAT_KEYS,
   DISTRO_GROUP_VALUES,
@@ -43,14 +51,11 @@ import {
   Trash2,
   Type,
 } from 'lucide-react';
-import EditorialPicker from './EditorialPicker';
-import ProductSafetyFields from './ProductSafetyFields';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '../ui/field';
 import { NativeSelect } from '../ui/native-select';
-import { ContentGalleryUploader, ContentImagePicker } from './MediaLibrary';
 import { contentFieldErrors, youtubeVideoId, type ContentValidation } from '../publication/content-validation';
 import CatalogNumberField from './CatalogNumberField';
 import EditorCards, { type RecordSections } from './EditorCards';
@@ -74,6 +79,8 @@ import {
   type WebsiteSection,
 } from './collection-cards';
 import { useCollectionRecords } from './use-collection-records';
+import ProductSafetyFields from './ProductSafetyFields';
+import type { ContentGalleryUploader as GalleryUploader, ContentImagePicker as ImagePicker } from './MediaLibrary';
 import Switch from '../fields/Switch';
 import CountStepper from '../fields/CountStepper';
 import SegmentedChoice from '../fields/SegmentedChoice';
@@ -83,7 +90,102 @@ import ProviderUrlField from '../fields/ProviderUrlField';
 import TimeOfDayField from '../fields/TimeOfDayField';
 import { type ContentData, type ContentSection } from '../../lib/content-sections';
 
-const ContentBodyEditor = lazy(() => import('./ContentBodyEditor'));
+/** A field whose code loads after the record shows: the section rows paint first, and the closed sections fill in. */
+function deferredField<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
+  const Deferred = lazy(load);
+  return function DeferredField(props: P) {
+    return (
+      <Suspense fallback={null}>
+        <Deferred {...props} />
+      </Suspense>
+    );
+  };
+}
+// Pickers and image fields pull the picker, image library and sheet animation code.
+const EditorialPicker = deferredField(() => import('./EditorialPicker'));
+const CountryPicker = deferredField(() => import('./CountryPicker'));
+const ContentImagePicker = deferredField<ComponentProps<typeof ImagePicker>>(() =>
+  import('./MediaLibrary').then((module) => ({ default: module.ContentImagePicker })),
+);
+const ContentGalleryUploader = deferredField<ComponentProps<typeof GalleryUploader>>(() =>
+  import('./MediaLibrary').then((module) => ({ default: module.ContentGalleryUploader })),
+);
+
+const RichTextEditor = lazy(() => import('./ContentBodyEditor'));
+type RichTextProps = ComponentProps<typeof RichTextEditor>;
+type RichTextInstance = Parameters<NonNullable<RichTextProps['onEditorReady']>>[0];
+
+const releaseSuggestionSections = ['formats', 'tracklist', 'credits'];
+const distroSuggestionSections = ['display'];
+
+/** True once one of these editor sections opens, or at once when the editor shows them without sections. */
+function useSectionsOpened(sections: readonly string[]) {
+  const [opened, setOpened] = useState(false);
+  const key = sections.join(' ');
+  useEffect(() => {
+    if (!key || opened) return;
+    const names = key.split(' ');
+    const shown = (open: boolean) =>
+      names.some((name) => window.document.querySelector(`details${open ? '[open]' : ''}[data-editor-card="${name}"]`));
+    if (!shown(false) || shown(true)) {
+      setOpened(true);
+      return;
+    }
+    const toggled = (event: Event) => {
+      const section = event.target;
+      if (section instanceof HTMLDetailsElement && section.open && names.includes(section.dataset.editorCard ?? ''))
+        setOpened(true);
+    };
+    // Toggle events do not bubble, so the document listens while they travel down.
+    window.document.addEventListener('toggle', toggled, true);
+    return () => window.document.removeEventListener('toggle', toggled, true);
+  }, [key, opened]);
+  return opened;
+}
+
+/** The rich text editor is about 10 MB of script (the EmDash admin bundle), so it loads when its section opens. */
+function ContentBodyEditor(props: RichTextProps) {
+  const holder = useRef<HTMLParagraphElement>(null);
+  const [opened, setOpened] = useState(false);
+  // Focus-first-invalid may focus the placeholder; the editor takes that focus once it is ready.
+  const focusOnReady = useRef(false);
+  useEffect(() => {
+    const section = holder.current?.closest('details');
+    if (!section || section.open) {
+      setOpened(true);
+      return;
+    }
+    const toggled = () => {
+      if (section.open) setOpened(true);
+    };
+    section.addEventListener('toggle', toggled);
+    return () => section.removeEventListener('toggle', toggled);
+  }, []);
+  const { onEditorReady } = props;
+  const ready = useCallback(
+    (editor: RichTextInstance) => {
+      onEditorReady?.(editor);
+      if (!editor || !focusOnReady.current) return;
+      focusOnReady.current = false;
+      editor.view.dom.focus();
+    },
+    [onEditorReady],
+  );
+  if (opened) return <RichTextEditor {...props} onEditorReady={ready} />;
+  return (
+    <p
+      ref={holder}
+      role="status"
+      tabIndex={-1}
+      data-content-path={props['data-content-path']}
+      onFocus={() => {
+        focusOnReady.current = true;
+      }}
+    >
+      Loading text editor…
+    </p>
+  );
+}
 
 type ChoiceOption = string | { value: string; label: string };
 const conditionOptions: { value: 'new' | 'used'; label: string }[] = [
@@ -168,19 +270,25 @@ export default function ContentFields({
   record?: RecordSections | undefined;
 }) {
   const [touched, setTouched] = useState<Set<string>>(() => new Set());
-  // Cards read artist names for summaries, and earlier records for the choices used before.
-  const artistRecords = useCollectionRecords(
-    base,
-    ['shows', 'releases', 'news'].includes(collection) ? 'artists' : null,
-  );
+  // Show and news cards read artist names for summaries, and earlier records for the choices used before. A release
+  // names its artist from the record read, so its Artist picker reads choices only when it opens.
+  const artistRecords = useCollectionRecords(base, ['shows', 'news'].includes(collection) ? 'artists' : null);
   const showRecords = useCollectionRecords(base, collection === 'shows' ? 'shows' : null);
-  const releaseRecords = useCollectionRecords(base, collection === 'releases' ? 'releases' : null);
+  // Record sections hold the choices used before; they read when a section that offers them opens.
+  const suggestionsOpen = useSectionsOpened(
+    collection === 'releases' ? releaseSuggestionSections : collection === 'distro' ? distroSuggestionSections : [],
+  );
+  const releaseRecords = useCollectionRecords(base, collection === 'releases' && suggestionsOpen ? 'releases' : null);
   const newsRecords = useCollectionRecords(base, collection === 'news' ? 'news' : null);
-  const distroRecords = useCollectionRecords(base, collection === 'distro' ? 'distro' : null);
+  const distroRecords = useCollectionRecords(base, collection === 'distro' && suggestionsOpen ? 'distro' : null);
   const artistNames = new Map(artistRecords.map((record) => [record.id, String(record.data.title ?? record.slug)]));
-  const artistName = collection === 'releases' ? (artistNames.get(String(data.artist ?? '')) ?? '') : '';
+  // The header shows the artist from the record read; a newly picked artist, or none, replaces it.
+  const [pickedArtist, setPickedArtist] = useState<string | null>(null);
+  const artistName = collection === 'releases' ? (data.artist ? pickedArtist : '') : null;
   const reportArtist = record?.onArtist;
-  useEffect(() => reportArtist?.(artistName), [reportArtist, artistName]);
+  useEffect(() => {
+    if (artistName !== null) reportArtist?.(artistName);
+  }, [reportArtist, artistName]);
   function touch(path: string) {
     setTouched((current) => (current.has(path) ? current : new Set(current).add(path)));
   }
@@ -811,7 +919,10 @@ export default function ContentFields({
             value={String(data.artist ?? '')}
             error={errors('artist').join(' ') || undefined}
             onBlur={() => touch('artist')}
-            onSelect={(item) => set('artist', item.id)}
+            onSelect={(item) => {
+              set('artist', item.id);
+              setPickedArtist('data' in item ? String(item.data.title ?? item.slug) : item.filename);
+            }}
           />
           <CatalogNumberField
             base={base}

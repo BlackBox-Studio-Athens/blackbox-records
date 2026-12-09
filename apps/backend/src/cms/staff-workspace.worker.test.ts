@@ -316,16 +316,18 @@ test('Overview starts native pages and pending lookup while the accepted pointer
   }
   expect((await response).status).toBe(200);
 });
-test('bounded review continues past 250 published entries without losing later drafts', async () => {
+test('Review fills pages past unchanged entries and only offers a cursor for another change', async () => {
+  const { scoped } = await nativeWorkspace();
+  await scoped.db.destroy();
   await env.TEST_SNAPSHOTS.delete(currentPublicationKey('local'));
-  const entries = Array.from({ length: 275 }, (_, i) => ({
+  const entries = Array.from({ length: 255 }, (_, i) => ({
     id: `social-${i}`,
     slug: `social-${i}`,
     data: { title: 'Instagram', url: 'https://example.com', order: i },
     draftRevisionId: `new-${i}`,
     liveRevisionId: `old-${i}`,
   }));
-  const records = entries.slice(0, 250).map((item) => ({
+  const records = [...entries.slice(0, 250), entries[254]!].map((item) => ({
     collection: 'socials',
     id: item.id,
     slug: item.slug,
@@ -359,13 +361,9 @@ test('bounded review continues past 250 published entries without losing later d
   } as unknown as EmDashRuntime;
   const snapshotCache: StaffSnapshotCache = {};
   const reads = vi.spyOn(env.TEST_SNAPSHOTS, 'get');
-  const found = [];
-  let cursor: string | undefined;
-  let pages = 0;
-  do {
-    const query = new URLSearchParams({ view: 'changes', collection: 'socials', limit: '25' });
+  const page = async (cursor?: string) => {
+    const query = new URLSearchParams({ view: 'changes', collection: 'socials', limit: '2' });
     if (cursor) query.set('cursor', cursor);
-    const before = list.mock.calls.length;
     const response = await readStaffWorkspace(new Request(`https://staff.invalid/?${query}`), {
       runtime,
       db: env.TEST_CMS_DB,
@@ -377,16 +375,83 @@ test('bounded review continues past 250 published entries without losing later d
     });
     expect(response.status).toBe(200);
     const { data } = (await response.json()) as { data: { items: { id: string }[]; nextCursor?: string } };
-    expect(list.mock.calls.length - before).toBeLessThanOrEqual(4);
-    expect(data.items.length).toBeLessThanOrEqual(25);
-    found.push(...data.items.map((item) => item.id));
-    cursor = data.nextCursor;
-    expect(++pages).toBeLessThan(10);
-  } while (cursor);
-  expect(found).toEqual(entries.slice(250).map((item) => item.id));
-  expect(list).toHaveBeenCalledTimes(11);
+    return data;
+  };
+  const first = await page();
+  expect(first.items.map((item) => item.id)).toEqual(['social-250', 'social-251']);
+  expect(first.nextCursor).toBeTruthy();
+  const last = await page(first.nextCursor);
+  expect(last.items.map((item) => item.id)).toEqual(['social-252', 'social-253']);
+  expect(last.nextCursor).toBeUndefined();
   expect(reads.mock.calls.filter(([key]) => key.includes('/manifest/'))).toHaveLength(1);
-  expect(reads.mock.calls.filter(([key]) => key.endsWith('/current.json'))).toHaveLength(pages);
+  expect(reads.mock.calls.filter(([key]) => key.endsWith('/current.json'))).toHaveLength(2);
+});
+
+test('Review reads selling details only for linked changes on the returned page', async () => {
+  const rows = [
+    { id: 'review-selling-ready', variantId: 'variant_review_selling_ready' },
+    { id: 'review-selling-unavailable', variantId: 'variant_review_selling_unavailable' },
+    { id: 'review-selling-unlinked', variantId: null },
+    { id: 'review-selling-next', variantId: 'variant_review_selling_next' },
+  ] as const;
+  const [ready, unavailable, unlinked] = rows;
+  const entries = rows.map(({ id }) => ({ id, slug: id, data: { title: id } }));
+  const sellingDetail = { kind: 'ready' as const, value: { state: 'setup_required' } };
+  const readSellingDetail = vi.fn(async (variantId: string) => {
+    if (variantId === unavailable.variantId) throw new Error('Selling is unavailable.');
+    return sellingDetail;
+  });
+  const runtime = {
+    handleContentList: async (_collection: string, { limit }: { limit: number }) => ({
+      success: true,
+      data: { items: entries.slice(0, limit), nextCursor: limit < entries.length ? String(limit) : undefined },
+    }),
+    handleContentGet: async () => ({ success: true, data: { item: entries[0] } }),
+  } as unknown as EmDashRuntime;
+  const db = env.TEST_CMS_DB;
+  const commerce = env.COMMERCE_DB;
+  const prisma = createPrismaClient({ COMMERCE_DB: commerce });
+  const mappings = rows.flatMap(({ id, variantId }) =>
+    variantId ? [{ variantId, sourceKind: 'distro' as const, sourceId: id, cmsSourceId: id, storeItemSlug: id }] : [],
+  );
+  try {
+    await prisma.storeItemOption.createMany({ data: mappings });
+    const usage: Usage[] = [];
+    trackD1Rows(db, usage);
+    trackD1Rows(commerce, usage);
+    const read = (query: string) =>
+      readStaffWorkspace(new Request(`https://staff.invalid/?collection=distro&${query}`), {
+        runtime,
+        db,
+        commerce,
+        bucket: env.TEST_SNAPSHOTS,
+        environment: 'local',
+        readOpenPreorders: async () => [],
+        readSellingDetail,
+      });
+    const response = await read('view=changes&limit=3');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    const { data } = (await response.json()) as { data: { items: unknown[]; nextCursor?: string } };
+    expect(data.items).toMatchObject([
+      { id: ready.id, selling: { variantId: ready.variantId }, sellingDetail },
+      { id: unavailable.id, selling: { variantId: unavailable.variantId }, sellingDetail: { kind: 'unavailable' } },
+      { id: unlinked.id, selling: null },
+    ]);
+    expect(data.nextCursor).toBeTruthy();
+    expect(data.items[2]).not.toHaveProperty('sellingDetail');
+
+    const ordinary = (await (await read(`id=${ready.id}`)).json()) as { data: { items: unknown[] } };
+    expect(ordinary.data.items[0]).toMatchObject({ selling: { variantId: ready.variantId } });
+    expect(ordinary.data.items[0]).not.toHaveProperty('sellingDetail');
+    expect(readSellingDetail.mock.calls).toEqual([[ready.variantId], [unavailable.variantId]]);
+    expect(d1Usage(usage).rowsWritten).toBe(0);
+  } finally {
+    await prisma.storeItemOption.deleteMany({
+      where: { variantId: { in: mappings.map(({ variantId }) => variantId) } },
+    });
+    await prisma.$disconnect();
+  }
 });
 
 test('workspace reuse follows fresh pointers, isolates targets, and never hides drafts or read failures', async () => {
@@ -876,6 +941,228 @@ async function nativeWorkspace() {
   } as unknown as EmDashRuntime;
   return { runtime, scoped };
 }
+
+test('opening a Release returns its saved Artist title, catalog numbers and cover metadata', async () => {
+  const { runtime, scoped } = await nativeWorkspace();
+  const db = env.TEST_CMS_DB;
+  const commerce = env.COMMERCE_DB;
+  const release = {
+    id: 'record-details',
+    slug: 'record-details',
+    data: {
+      title: 'Release details',
+      artist: 'record-artist',
+      catalog_number: 'BBR#012',
+      cover_image: { id: 'record-cover', provider: 'local' },
+      gallery: [{ id: 'record-gallery', provider: 'local' }],
+    },
+  };
+  const artist = {
+    id: 'record-artist',
+    slug: 'record-artist',
+    liveRevisionId: 'published-artist',
+    draftRevisionId: 'draft-artist',
+    data: { title: 'Saved Artist title' },
+    liveData: { title: 'Published Artist title' },
+  };
+  const media = {
+    id: 'record-cover',
+    filename: 'cover.webp',
+    storageKey: 'fixture/cover.webp',
+    alt: 'Cover artwork',
+    width: 720,
+    height: 720,
+  };
+  const handleContentGet = vi.fn(async (collection: string) => ({
+    success: true,
+    data: { _rev: 'record-details-revision', item: collection === 'artists' ? artist : release },
+  }));
+  const handleContentList = vi.fn(async () => ({ success: true, data: { items: [release] } }));
+  const handleMediaGet = vi.fn(async () => ({ success: true, data: { item: media } }));
+  const rows: Usage[] = [];
+  try {
+    await db
+      .prepare(
+        "INSERT INTO ec_releases (id, slug, title) VALUES ('record-details', 'record-details', 'Release details')",
+      )
+      .run();
+    trackD1Rows(db, rows);
+    trackD1Rows(commerce, rows);
+    const read = () =>
+      readStaffWorkspace(new Request('https://staff.invalid/?view=record&collection=releases&id=record-details'), {
+        runtime: { ...runtime, handleContentGet, handleContentList, handleMediaGet } as unknown as EmDashRuntime,
+        db,
+        commerce,
+        bucket: env.TEST_SNAPSHOTS,
+        environment: 'local',
+        readOpenPreorders: async () => [],
+      });
+    const response = await read();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: {
+        workspace: { artistTitle: 'Published Artist title' },
+        artistTitle: { kind: 'ready', value: 'Saved Artist title' },
+        catalogNumbers: {
+          kind: 'ready',
+          value: {
+            items: [
+              {
+                catalogNumber: 'BBR#012',
+                releaseId: 'record-details',
+                slug: 'record-details',
+                title: 'Release details',
+                status: 'draft',
+              },
+            ],
+            nextFreeNumber: 'BBR#013',
+          },
+        },
+        coverMedia: { kind: 'ready', value: media },
+      },
+    });
+    expect(handleContentGet).toHaveBeenCalledTimes(2);
+    expect(handleContentGet).toHaveBeenCalledWith('artists', 'record-artist', undefined, { includeDrafts: true });
+    expect(handleContentList).toHaveBeenCalledExactlyOnceWith('releases', { limit: 100 });
+    expect(handleMediaGet).toHaveBeenCalledExactlyOnceWith('record-cover');
+    handleContentList.mockRejectedValueOnce(new Error('Catalog numbers unavailable'));
+    handleMediaGet.mockRejectedValueOnce(new Error('Cover unavailable'));
+    expect(await (await read()).json()).toMatchObject({
+      data: {
+        artistTitle: { kind: 'ready', value: 'Saved Artist title' },
+        catalogNumbers: { kind: 'unavailable' },
+        coverMedia: { kind: 'unavailable' },
+      },
+    });
+    expect(d1Usage(rows).rowsWritten).toBe(0);
+  } finally {
+    await db.prepare("DELETE FROM ec_releases WHERE id = 'record-details'").run();
+    await scoped.db.destroy();
+  }
+});
+
+test('opening a record reads its workspace and selling state without writing D1 or setting a session cookie', async () => {
+  const { runtime, scoped } = await nativeWorkspace();
+  const db = env.TEST_CMS_DB;
+  const commerce = env.COMMERCE_DB;
+  const prisma = createPrismaClient({ COMMERCE_DB: commerce });
+  const repository = new ContentRepository(scoped.db);
+  const handleContentGet = vi.fn(async (collection: string, id: string) => {
+    const item = await repository.findById(collection, id);
+    return item
+      ? { success: true, data: { _rev: 'record-open-revision', item } }
+      : { success: false, error: { code: 'NOT_FOUND' } };
+  });
+  const readRecordCommerce = vi.fn(async () => ({
+    stock: { kind: 'ready' as const, value: { quantity: 3 } },
+    selling: { kind: 'ready' as const, value: { state: 'setup_required' } },
+    publication: { kind: 'unavailable' as const },
+  }));
+  const rows: Usage[] = [];
+  const variantId = 'variant_record_open';
+  const latestPublication = {
+    id: crypto.randomUUID(),
+    status: 'failed',
+    requestedAt: 20,
+    completedAt: 25,
+    stage: 'failed',
+    failureReason: 'The website update failed.',
+  };
+  const publicationAttempts = [
+    [crypto.randomUUID(), 'local', 'distro', 'failed', 10, null],
+    [latestPublication.id, 'local', 'distro', 'failed', latestPublication.requestedAt, null],
+    [crypto.randomUUID(), 'local', 'releases', 'failed', 30, null],
+    [crypto.randomUUID(), 'uat', 'distro', 'failed', 40, null],
+    [crypto.randomUUID(), 'local', 'distro', 'pending', 50, 'legacy-ci'],
+  ] as const;
+  try {
+    await db
+      .prepare(
+        `INSERT INTO ec_distro (id, slug, title)
+      VALUES ('record-open', 'record-open', 'Record open'), ('record-unlinked', 'record-unlinked', 'Unlinked')`,
+      )
+      .run();
+    await prisma.storeItemOption.create({
+      data: {
+        variantId,
+        sourceKind: 'distro',
+        sourceId: 'record-open',
+        cmsSourceId: 'record-open',
+        storeItemSlug: 'record-open',
+      },
+    });
+    await db.batch(
+      publicationAttempts.map(([id, environment, collection, status, requestedAt, ciRunId]) =>
+        db
+          .prepare(
+            `INSERT INTO _blackbox_publications (id, environment, actor_email, requested_revision, requested_at,
+              completed_at, status, stage, failure_code, request_json, ci_run_id)
+            VALUES (?, ?, 'record-review@example.com', 'record-open-revision', ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            id,
+            environment,
+            requestedAt,
+            status === 'failed' ? requestedAt + 5 : null,
+            status,
+            status,
+            status === 'failed' ? latestPublication.failureReason : null,
+            JSON.stringify({ records: [{ collection, recordId: 'record-open' }] }),
+            ciRunId,
+          ),
+      ),
+    );
+    trackD1Rows(db, rows);
+    trackD1Rows(commerce, rows);
+    const read = (query: string) =>
+      readStaffWorkspace(new Request(`https://staff.invalid/?view=record&${query}`), {
+        runtime: { ...runtime, handleContentGet } as unknown as EmDashRuntime,
+        db,
+        commerce,
+        bucket: env.TEST_SNAPSHOTS,
+        environment: 'local',
+        readOpenPreorders: async () => [],
+        readRecordCommerce,
+      });
+    const response = await read('collection=distro&id=record-open');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: {
+        record: { _rev: 'record-open-revision', item: { id: 'record-open', data: { title: 'Record open' } } },
+        workspace: { id: 'record-open', publicationState: 'draft', acceptedData: null, selling: { variantId } },
+        entryChanges: { kind: 'ready', value: { kind: 'draft', priceDraft: false } },
+        reviewCount: { kind: 'ready', value: { total: true, count: 2 } },
+        publicationSummary: { kind: 'ready', value: latestPublication },
+        artistTitle: { kind: 'ready', value: null },
+        catalogNumbers: { kind: 'ready', value: null },
+        coverMedia: { kind: 'ready', value: null },
+        commerce: { variantId, ...(await readRecordCommerce.mock.results[0]!.value) },
+      },
+    });
+    expect(handleContentGet).toHaveBeenCalledTimes(1);
+    expect(await (await read('collection=distro&id=record-unlinked')).json()).toMatchObject({
+      data: { commerce: null, publicationSummary: { kind: 'ready', value: null } },
+    });
+    expect(readRecordCommerce).toHaveBeenCalledExactlyOnceWith(variantId);
+    expect((await read('collection=distro&id=record-missing')).status).toBe(404);
+    expect((await read('collection=distro&id=record-open&id=record-unlinked')).status).toBe(400);
+    expect(d1Usage(rows).rowsWritten).toBe(0);
+  } finally {
+    await db
+      .prepare('DELETE FROM _blackbox_publications WHERE id IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(publicationAttempts.map(([id]) => id)))
+      .run();
+    await db.prepare("DELETE FROM ec_distro WHERE id IN ('record-open', 'record-unlinked')").run();
+    await prisma.storeItemOption.deleteMany({ where: { variantId } });
+    await prisma.$disconnect();
+    await scoped.db.destroy();
+  }
+});
 
 test('To do and Review count share Review changes, including price-only drafts and bounded overflow', async ({
   task,

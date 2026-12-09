@@ -10,6 +10,8 @@ type Navigation = Origin & {
   pages?: string[];
   row?: string | undefined;
   scroll?: number[] | undefined;
+  /** The screen visit that owns this entry. A new visit mounts its screen afresh, as a page load does. */
+  visit?: string;
 };
 const scrollSelectors = ['#main', '[data-staff-scroll]'];
 let currentEntry: { history: History; entry: Navigation } | undefined;
@@ -287,7 +289,7 @@ export function staffReturn() {
 export function returnStaffTask() {
   const target = staffReturn();
   if (target.delta) history.go(target.delta);
-  else location.replace(target.url);
+  else openStaffPage(target.url, true);
 }
 
 export function staffLink(href: string): string {
@@ -318,8 +320,80 @@ export function replaceStaffTask(href: string) {
       /* The explicit return target survives resolution without storage. */
     }
   }
-  location.replace(href);
+  openStaffPage(href, true);
 }
+
+type StaffRouter = (path: string, replace: boolean) => void;
+let router: StaffRouter | undefined;
+
+/** The shell registers the client router; the returned function removes it. */
+export function setStaffRouter(next: StaffRouter) {
+  router = next;
+  return () => {
+    if (router === next) router = undefined;
+  };
+}
+
+/** Opens a Staff page inside the running Staff app, or as a page load when no router runs. */
+export function openStaffPage(path: string, replace = false) {
+  if (router && staffTarget(path, location.origin)) router(path, replace);
+  else if (replace) location.replace(path);
+  else location.assign(path);
+}
+
+/** Follows a Staff link. Inside the app, running work asks first here; on a page load the browser asks. */
+export function followStaffLink(href: string) {
+  if (router && !staffMayLeave()) return;
+  openStaffPage(staffLink(href));
+}
+
+/** Starts a new screen visit at `path` as a page load would: the entry takes its origin from the link handoff. */
+export function beginStaffVisit(path: string, replace = false): Navigation {
+  // Positions count entries of this one document, so a guard's rollback distance stays right across visits.
+  const position = staffEntry().position + (replace ? 0 : 1);
+  history[replace ? 'replaceState' : 'pushState']({}, '', path);
+  currentEntry = undefined;
+  const entry: Navigation = { ...staffEntry(), position, visit: Math.random().toString(36).slice(2) };
+  saveStaffEntry(entry);
+  return entry;
+}
+
+const leaveEvent = 'staff:leave';
+
+/** Runs `warn` before the page unloads and before a client screen change; `warn` prevents the event to ask first. */
+export function onStaffLeave(warn: (event: Event) => void) {
+  window.addEventListener('beforeunload', warn);
+  window.addEventListener(leaveEvent, warn);
+  return () => {
+    window.removeEventListener('beforeunload', warn);
+    window.removeEventListener(leaveEvent, warn);
+  };
+}
+
+/** True when no running work asks to stay, or the member confirms, as the browser asks before it unloads a page. */
+export function staffMayLeave() {
+  return (
+    window.dispatchEvent(new Event(leaveEvent, { cancelable: true })) ||
+    window.confirm('Leave this page? Changes you made may not be saved.')
+  );
+}
+
+/**
+ * Follows Back and Forward inside the screen's own visit. An entry of another visit belongs to another screen, which
+ * the shell mounts; this screen must not read or rewrite that entry's URL. Returns the cleanup.
+ */
+export function onStaffPop(follow: () => void) {
+  const visit = staffEntry().visit;
+  const own = () => {
+    if (staffEntry().visit === visit) follow();
+  };
+  window.addEventListener('popstate', own);
+  return () => window.removeEventListener('popstate', own);
+}
+
+let historyFollowers = 0;
+/** True while a screen follows Back and Forward itself; it announces `staff:navigation` once it has decided. */
+export const staffHistoryFollowed = () => historyFollowers > 0;
 
 export function followStaffHistory(restore: () => void, guard?: () => boolean | Promise<boolean>) {
   let current = staffEntry();
@@ -331,6 +405,8 @@ export function followStaffHistory(restore: () => void, guard?: () => boolean | 
   };
   const followAsync = async () => {
     const target = staffEntry();
+    // Another visit belongs to another screen: guard the leave here, and let the shell mount that screen.
+    const sameVisit = target.visit === current.visit;
     if (pending) {
       const distance = current.position - target.position;
       if (distance) history.go(distance);
@@ -340,7 +416,8 @@ export function followStaffHistory(restore: () => void, guard?: () => boolean | 
       }
       return;
     }
-    const decision = replay ? true : (guard?.() ?? true);
+    const guarded = replay ? true : (guard?.() ?? true);
+    const decision = guarded === true && !replay && !sameVisit && !staffMayLeave() ? false : guarded;
     replay = false;
     if (decision !== true) {
       pending = true;
@@ -361,20 +438,22 @@ export function followStaffHistory(restore: () => void, guard?: () => boolean | 
         } else {
           saveStaffEntry(target, target.url);
           current = target;
-          restore();
+          if (sameVisit) restore();
         }
       }
       window.dispatchEvent(new Event('staff:navigation'));
       return;
     }
     current = staffEntry();
-    restore();
+    if (sameVisit) restore();
     window.dispatchEvent(new Event('staff:navigation'));
   };
   const onPopState = () => void followAsync();
   window.addEventListener('popstate', onPopState);
   window.addEventListener('staff:navigation', remember);
+  historyFollowers++;
   return () => {
+    historyFollowers--;
     window.removeEventListener('popstate', onPopState);
     window.removeEventListener('staff:navigation', remember);
   };

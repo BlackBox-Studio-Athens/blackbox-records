@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowLeft, ArrowRight, CalendarDays, ChevronDown, LockKeyhole, RefreshCw, TriangleAlert } from 'lucide-react';
 import { createInternalAnalyticsApi, type StaffStatsReport } from '../../lib/backend/internal-analytics-api';
-import { writeStaffLocation } from '../../lib/staff-navigation';
+import { onStaffPop, writeStaffLocation } from '../../lib/staff-navigation';
 import { useStaffRead } from '../../lib/staff-query';
 import { Button } from '../ui/button';
 import { createStatsWorkspace, idleRead, statsQueryKey, type StatsRead } from './stats-workspace';
@@ -63,8 +63,7 @@ export default function StatsWorkspace({
     const follow = () => setState(parseBriefLocation(window.location.search));
     follow();
     setReady(true);
-    window.addEventListener('popstate', follow);
-    return () => window.removeEventListener('popstate', follow);
+    return onStaffPop(follow);
   }, []);
   useEffect(() => {
     if (!ready) return;

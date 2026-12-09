@@ -14,7 +14,7 @@ import {
 } from './stats-model';
 
 vi.mock('../../lib/staff-query', () => ({ useStaffRead: vi.fn() }));
-vi.mock('../../lib/staff-navigation', () => ({ writeStaffLocation: vi.fn() }));
+vi.mock('../../lib/staff-navigation', () => ({ writeStaffLocation: vi.fn(), onStaffPop: vi.fn(() => () => {}) }));
 const query = { source: 'visits', range: '7d' } as const;
 const report: StaffStatsReport = {
   source: 'visits',

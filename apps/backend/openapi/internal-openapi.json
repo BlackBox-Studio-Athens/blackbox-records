@@ -3159,6 +3159,1072 @@
           "status"
         ],
         "additionalProperties": false
+      },
+      "StaffRecordResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "record": {
+                "type": "object",
+                "properties": {
+                  "item": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "slug": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "data": {
+                        "type": "object",
+                        "additionalProperties": {}
+                      },
+                      "liveRevisionId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "draftRevisionId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "slug",
+                      "data",
+                      "liveRevisionId",
+                      "draftRevisionId"
+                    ],
+                    "additionalProperties": {}
+                  },
+                  "_rev": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "item",
+                  "_rev"
+                ],
+                "additionalProperties": {}
+              },
+              "workspace": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "slug": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "data": {
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  "liveRevisionId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "draftRevisionId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "collection": {
+                    "type": "string",
+                    "enum": [
+                      "releases",
+                      "distro"
+                    ]
+                  },
+                  "artistTitle": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "publicationState": {
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "pending",
+                      "published",
+                      "changes"
+                    ]
+                  },
+                  "acceptedRevisionId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "selling": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "variantId": {
+                        "type": "string"
+                      },
+                      "storeItemSlug": {
+                        "type": "string"
+                      },
+                      "itemType": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "quantity": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "onlineQuantity": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "preorderOpen": {
+                        "type": "boolean"
+                      },
+                      "amountMinor": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "currencyCode": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "catalogAvailability": {
+                        "type": "string"
+                      },
+                      "freshUntil": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "variantId",
+                      "storeItemSlug",
+                      "itemType",
+                      "quantity",
+                      "onlineQuantity",
+                      "preorderOpen",
+                      "amountMinor",
+                      "currencyCode",
+                      "catalogAvailability",
+                      "freshUntil"
+                    ],
+                    "additionalProperties": {}
+                  },
+                  "priceDraft": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "additionalProperties": {}
+                  },
+                  "acceptedData": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "id",
+                  "slug",
+                  "data",
+                  "liveRevisionId",
+                  "draftRevisionId",
+                  "collection",
+                  "artistTitle",
+                  "publicationState",
+                  "acceptedRevisionId",
+                  "selling",
+                  "acceptedData"
+                ],
+                "additionalProperties": {}
+              },
+              "entryChanges": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "ready"
+                        ]
+                      },
+                      "value": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "draft"
+                                ]
+                              },
+                              "priceDraft": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "priceDraft"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "published"
+                                ]
+                              },
+                              "changedFields": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "priceDraft": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "changedFields",
+                              "priceDraft"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "unavailable"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "reviewCount": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "ready"
+                        ]
+                      },
+                      "value": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "count"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "atLeast"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "unavailable"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "publicationSummary": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "ready"
+                        ]
+                      },
+                      "value": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "pending",
+                              "live",
+                              "failed"
+                            ]
+                          },
+                          "requestedAt": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "completedAt": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "stage": {
+                            "type": "string"
+                          },
+                          "failureReason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "status",
+                          "requestedAt"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "unavailable"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "artistTitle": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "ready"
+                        ]
+                      },
+                      "value": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "unavailable"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "catalogNumbers": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "ready"
+                        ]
+                      },
+                      "value": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "catalogNumber": {
+                                  "type": "string"
+                                },
+                                "releaseId": {
+                                  "type": "string"
+                                },
+                                "slug": {
+                                  "type": "string"
+                                },
+                                "title": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "draft",
+                                    "published"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "catalogNumber",
+                                "releaseId",
+                                "slug",
+                                "title",
+                                "status"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "nextFreeNumber": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "items",
+                          "nextFreeNumber"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "unavailable"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "coverMedia": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "ready"
+                        ]
+                      },
+                      "value": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "filename": {
+                            "type": "string"
+                          },
+                          "storageKey": {
+                            "type": "string"
+                          },
+                          "alt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "width": {
+                            "type": "integer"
+                          },
+                          "height": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "filename",
+                          "storageKey",
+                          "alt"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "unavailable"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "priceDraftsUnavailable": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              },
+              "commerce": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "variantId": {
+                    "type": "string"
+                  },
+                  "stock": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "ready"
+                            ]
+                          },
+                          "value": {
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": {},
+                            "allOf": [
+                              {
+                                "$ref": "#/components/schemas/InternalStockDetail"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "unavailable"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "selling": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "ready"
+                            ]
+                          },
+                          "value": {
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": {},
+                            "allOf": [
+                              {
+                                "$ref": "#/components/schemas/CatalogSellingDetail"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "unavailable"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "publication": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "ready"
+                            ]
+                          },
+                          "value": {
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": {},
+                            "allOf": [
+                              {
+                                "$ref": "#/components/schemas/CatalogItemPublishDetail"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "unavailable"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "variantId",
+                  "stock",
+                  "selling",
+                  "publication"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "record",
+              "workspace",
+              "entryChanges",
+              "reviewCount",
+              "publicationSummary",
+              "artistTitle",
+              "catalogNumbers",
+              "coverMedia",
+              "commerce"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "success",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "StaffReviewChangesResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "slug": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": {}
+                    },
+                    "liveRevisionId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "draftRevisionId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "collection": {
+                      "type": "string"
+                    },
+                    "artistTitle": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "publicationState": {
+                      "type": "string",
+                      "enum": [
+                        "draft",
+                        "pending",
+                        "published",
+                        "changes"
+                      ]
+                    },
+                    "acceptedRevisionId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "selling": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "variantId": {
+                          "type": "string"
+                        },
+                        "storeItemSlug": {
+                          "type": "string"
+                        },
+                        "itemType": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "quantity": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "onlineQuantity": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "preorderOpen": {
+                          "type": "boolean"
+                        },
+                        "amountMinor": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "currencyCode": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "catalogAvailability": {
+                          "type": "string"
+                        },
+                        "freshUntil": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "variantId",
+                        "storeItemSlug",
+                        "itemType",
+                        "quantity",
+                        "onlineQuantity",
+                        "preorderOpen",
+                        "amountMinor",
+                        "currencyCode",
+                        "catalogAvailability",
+                        "freshUntil"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    "priceDraft": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    "acceptedData": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    "sellingDetail": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "ready"
+                              ]
+                            },
+                            "value": {
+                              "type": "object",
+                              "properties": {},
+                              "additionalProperties": {},
+                              "allOf": [
+                                {
+                                  "$ref": "#/components/schemas/CatalogSellingDetail"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "slug",
+                    "data",
+                    "liveRevisionId",
+                    "draftRevisionId",
+                    "collection",
+                    "artistTitle",
+                    "publicationState",
+                    "acceptedRevisionId",
+                    "selling"
+                  ],
+                  "additionalProperties": {}
+                }
+              },
+              "nextCursor": {
+                "type": "string"
+              },
+              "priceDraftsUnavailable": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              }
+            },
+            "required": [
+              "items"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "success",
+          "data"
+        ],
+        "additionalProperties": false
       }
     },
     "parameters": {}
@@ -5980,6 +7046,124 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/_emdash/api/blackbox/workspace": {
+      "get": {
+        "operationId": "readStaffWorkspace",
+        "tags": [
+          "Staff workspace"
+        ],
+        "description": "Select a record by collection and ID, or list saved changes with the optional changes filters.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "record",
+                "changes"
+              ]
+            },
+            "required": true,
+            "name": "view",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "Required for a record read. Use releases or distro."
+            },
+            "required": false,
+            "description": "Required for a record read. Use releases or distro.",
+            "name": "collection",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "description": "Required for a record read."
+            },
+            "required": false,
+            "description": "Required for a record read.",
+            "name": "id",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "website",
+                "catalog"
+              ]
+            },
+            "required": false,
+            "name": "scope",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "required": false,
+            "name": "q",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "required": false,
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "description": "Review changes returns at most 25 rows."
+            },
+            "required": false,
+            "description": "Review changes returns at most 25 rows.",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A saved record with its editor state, or one page of Review changes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StaffRecordResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StaffReviewChangesResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid record selection."
+          },
+          "403": {
+            "description": "Staff access required."
+          },
+          "404": {
+            "description": "Record unavailable."
+          },
+          "503": {
+            "description": "Workspace unavailable."
           }
         }
       }

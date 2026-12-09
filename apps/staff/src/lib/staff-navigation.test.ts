@@ -9,6 +9,11 @@ import {
   staffReturn,
   staffLink,
   followStaffHistory,
+  beginStaffVisit,
+  followStaffLink,
+  onStaffLeave,
+  setStaffRouter,
+  staffHistoryFollowed,
 } from './staff-navigation';
 
 const origin = 'https://staff.example';
@@ -223,6 +228,76 @@ test('pending history leaves keep the task URL, cancel coherently, and replay on
   } finally {
     stop();
   }
+});
+
+test('a client screen visit is a new entry with the link origin and the next position, like a page load', () => {
+  const { history } = browser('/content/?collection=distro');
+  const source = staffEntry();
+  const path = staffLink('/stock/');
+  const visit = beginStaffVisit(path);
+  expect(history.pushState).toHaveBeenCalledTimes(1);
+  expect(visit).toMatchObject({
+    position: source.position + 1,
+    origin: { position: source.position, url: source.url },
+  });
+  expect(visit.visit).toEqual(expect.any(String));
+  // In-screen history keeps the visit, so Back inside the screen stays with it.
+  writeStaffLocation('/stock/?q=tape', { push: true });
+  expect(staffEntry().visit).toBe(visit.visit);
+  expect(beginStaffVisit('/orders/', true)).toMatchObject({ position: staffEntry().position });
+});
+
+test('links open inside the app once the router runs, and running work may keep the member on the screen', () => {
+  const { location } = browser('/content/?collection=distro');
+  const events = new EventTarget();
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('window', Object.assign(events, { confirm }));
+  const assign = vi.fn();
+  Object.assign(location, { assign });
+  followStaffLink('/stock/');
+  expect(assign).toHaveBeenCalledWith(expect.stringMatching(/^\/stock\/\?returnTo=/));
+  const route = vi.fn();
+  const stop = setStaffRouter(route);
+  const stopWarning = onStaffLeave((event) => event.preventDefault());
+  try {
+    followStaffLink('/orders/');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(route).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    followStaffLink('/orders/');
+    expect(route).toHaveBeenCalledWith(expect.stringMatching(/^\/orders\/\?returnTo=/), false);
+  } finally {
+    stopWarning();
+    stop();
+  }
+  followStaffLink('/review/');
+  expect(assign).toHaveBeenCalledTimes(2);
+});
+
+test('a history follower guards a leave to another visit but leaves that screen to the shell', async () => {
+  const { location, history } = browser();
+  const events = new EventTarget();
+  vi.stubGlobal('window', Object.assign(events, { confirm: () => true }));
+  staffEntry();
+  const restore = vi.fn();
+  const guard = vi.fn(() => true);
+  const stop = followStaffHistory(restore, guard);
+  try {
+    expect(staffHistoryFollowed()).toBe(true);
+    const settled = vi.fn();
+    events.addEventListener('staff:navigation', settled);
+    beginStaffVisit('/stock/');
+    events.dispatchEvent(new Event('staff:navigation'));
+    history.state = { blackboxStaff: { position: 0, url: '/content/?collection=distro' } };
+    location.href = new URL('/content/?collection=distro', origin).href;
+    events.dispatchEvent(new Event('popstate'));
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2));
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(restore).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+  expect(staffHistoryFollowed()).toBe(false);
 });
 
 test('Stats accepts supported date ranges and rejects unrelated workspace parameters', () => {

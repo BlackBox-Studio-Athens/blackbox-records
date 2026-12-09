@@ -1,6 +1,7 @@
 import type { EmDashRuntime } from 'emdash/middleware';
 import { nextFreeCatalogNumber, parseCatalogNumber, type ReleaseCatalogNumbers } from '@blackbox/content-model';
 import { createCmsNestedProblemBody, problemResponse } from '../platform/interfaces/http/responses';
+import { readStaffRevisions } from './publication-projection';
 
 export async function releaseCatalogNumbersResponse(
   request: Request,
@@ -28,26 +29,40 @@ export async function releaseCatalogNumbersResponse(
 }
 
 /** Both the current private draft and live revision reserve their numbers until changed or removed. */
-export async function readReleaseCatalogNumbers(runtime: EmDashRuntime): Promise<ReleaseCatalogNumbers> {
+export async function readReleaseCatalogNumbers(
+  runtime: EmDashRuntime,
+  db?: D1Database,
+): Promise<ReleaseCatalogNumbers> {
   const items: ReleaseCatalogNumbers['items'] = [];
   let cursor: string | undefined;
   do {
     const page = await runtime.handleContentList('releases', { limit: 100, ...(cursor ? { cursor } : {}) });
     if (!page.success) throw new Error('Release catalog numbers are unavailable.');
+    const revisions =
+      db &&
+      (await readStaffRevisions(
+        db,
+        new Map(
+          page.data.items.flatMap((item) =>
+            [item.liveRevisionId, item.draftRevisionId].flatMap((id) =>
+              id ? [[id, { collection: 'releases', entryId: item.id }] as const] : [],
+            ),
+          ),
+        ),
+      ));
     for (const item of page.data.items) {
       for (const status of ['published', 'draft'] as const) {
         const revisionId = status === 'published' ? item.liveRevisionId : item.draftRevisionId;
         if (!revisionId && (status === 'published' || item.liveRevisionId)) continue;
         let data = item.data;
         if (revisionId) {
-          const revision = await runtime.handleRevisionGet(revisionId);
-          if (
-            !revision.success ||
-            revision.data.item.entryId !== item.id ||
-            revision.data.item.collection !== 'releases'
-          )
+          const stored = revisions?.get(revisionId);
+          const revision =
+            stored ??
+            (await runtime.handleRevisionGet(revisionId).then((result) => (result.success ? result.data.item : null)));
+          if (!revision || revision.entryId !== item.id || revision.collection !== 'releases')
             throw new Error('A saved Release revision is unavailable.');
-          data = revision.data.item.data;
+          data = revision.data;
         }
         const catalogNumber = parseCatalogNumber(data.catalog_number);
         if (

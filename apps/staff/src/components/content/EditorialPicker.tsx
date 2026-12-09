@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, ChevronsUpDown, Disc3, RefreshCw, Users, X } from 'lucide-react';
 import { ContentImagePicker } from './MediaLibrary';
+import { openedArtistTitle } from './record-reads';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Command, CommandInput, CommandList, CommandItem, CommandEmpty } from '../ui/command';
 import { Field, FieldLabel, FieldError } from '../ui/field';
@@ -67,7 +68,17 @@ function RecordPicker({
       return;
     }
     setSelectedLookupError(false);
-    void editorialRequest<{ item: EditorialRecord }>(base, `content/${collection}/${encodeURIComponent(value)}`).then(
+    const lookup = () =>
+      editorialRequest<{ item: EditorialRecord }>(base, `content/${collection}/${encodeURIComponent(value)}`);
+    // The record's opening read already names its artist; the name is all this label shows.
+    const opened = collection === 'artists' ? openedArtistTitle(base, value) : undefined;
+    void (
+      opened
+        ? opened.then((answer) =>
+            answer.kind === 'ready' ? { item: { id: value, slug: value, data: { title: answer.value } } } : lookup(),
+          )
+        : lookup()
+    ).then(
       ({ item }) => {
         if (request === selectedRequestSequence.current && item.id === value)
           setSelectedItem({ identity: selectionIdentity, item });

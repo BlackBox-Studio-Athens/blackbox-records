@@ -3,6 +3,7 @@
 import { useEffect, useId, useReducer, useRef } from 'react';
 import { Check, RefreshCw, Upload } from 'lucide-react';
 import { uploadArtwork, type EditorialMedia } from '../../lib/backend/editorial-api';
+import { onStaffLeave } from '../../lib/staff-navigation';
 import { Button } from '../ui/button';
 import { fileSize, nextUpload, uploadItems, type UploadItem } from './upload-items';
 
@@ -98,9 +99,7 @@ export default function UploadPanel({
   }, []);
   useEffect(() => {
     if (!busy) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
+    return onStaffLeave((event) => event.preventDefault());
   }, [busy]);
 
   useEffect(() => {

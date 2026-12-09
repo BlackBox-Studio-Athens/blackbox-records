@@ -636,6 +636,27 @@ async function setup(environment: PublicationEnvironment = 'local') {
   return { deps, runtime, renderer, input, pointer, selection, cache };
 }
 
+test('the Staff workspace rejects other hosts and non-GET methods before opening the CMS runtime', async () => {
+  loadRuntime.mockClear();
+  const runtime = new CmsRuntime(
+    {} as DurableObjectState,
+    env as unknown as ConstructorParameters<typeof CmsRuntime>[1],
+  );
+  const record = '/_emdash/api/blackbox/workspace?view=record&collection=releases&id=record-open';
+  const changes = '/_emdash/api/blackbox/workspace?view=changes';
+  for (const request of [
+    new Request(`https://staff.invalid${record}`),
+    new Request(`https://staff.invalid${changes}`),
+    new Request(`http://127.0.0.1${record}`, { method: 'POST' }),
+    new Request(`http://127.0.0.1${changes}`, { method: 'POST' }),
+  ]) {
+    const response = await runtime.fetch(request);
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+  }
+  expect(loadRuntime).not.toHaveBeenCalled();
+});
+
 test('returns the stale baseline reason on both CMS publication routes', async () => {
   const { deps, input } = await setup();
   loadRuntime.mockReturnValue(deps.runtime);

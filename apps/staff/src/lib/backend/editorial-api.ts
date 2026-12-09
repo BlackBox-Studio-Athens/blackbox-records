@@ -1,4 +1,6 @@
+import type { InternalApiComponents } from '@blackbox/api-client/internal';
 import { extractSafeProblemDetail } from './problem-details';
+import { takeEarlyRead } from '../early-reads';
 import {
   cmsContentSchemas,
   isCmsCollection,
@@ -68,7 +70,11 @@ export type EditorialRecord = {
     | undefined;
   /** Absent when the workspace could not read drafts; null when the item has none. */
   priceDraft?: PriceDraft | null;
+  /** Review changes reads each selling row's selling state with the row. */
+  sellingDetail?: ReviewSellingDetail;
 };
+export type ReviewSellingDetail =
+  InternalApiComponents['schemas']['StaffReviewChangesResponse']['data']['items'][number]['sellingDetail'];
 export type EditorialMedia = {
   id: string;
   filename: string;
@@ -364,8 +370,11 @@ async function editorialResponse(
     throw new TypeError('Await the request body before sending it.');
   const multipart = body instanceof FormData;
   const url = `${base}/_emdash/api/${path}`;
-  const response =
-    multipart && onProgress
+  // A full page load may have started this screen read already.
+  const early = method === 'GET' && !signal ? takeEarlyRead(url) : undefined;
+  const response = early
+    ? await early
+    : multipart && onProgress
       ? await sendWithProgress(url, body, onProgress, signal)
       : await fetch(url, {
           method,
@@ -575,6 +584,16 @@ export function readStaffTodo(base: string, signal?: AbortSignal): Promise<Todo>
 
 export function readStaffReviewCount(base: string, signal?: AbortSignal): Promise<Read<Count>> {
   return readWorkspaceView(base, { view: 'review-count' }, reviewCountSchema, signal);
+}
+
+export type StaffRecordRead = InternalApiComponents['schemas']['StaffRecordResponse']['data'];
+
+/** The record page's combined read: the record, its workspace state, saved changes, review count and selling state. */
+export function readStaffRecord(base: string, collection: EntryChangesCollection, id: string) {
+  return editorialRequest<StaffRecordRead>(
+    base,
+    `blackbox/workspace?${new URLSearchParams({ view: 'record', collection, id })}`,
+  );
 }
 
 export function readStaffEntryChanges<C extends EntryChangesCollection>(

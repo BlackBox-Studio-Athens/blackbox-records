@@ -4,6 +4,8 @@ import { DISTRO_GROUP_VALUES } from '@blackbox/content-model';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { EditorialApiError } from '../../lib/backend/editorial-api';
+import { onStaffLeave } from '../../lib/staff-navigation';
+import { writeFromFresh, type FreshData } from '../../lib/staff-query';
 import { createInternalStockApi, type CatalogSellingDetail } from '../../lib/backend/internal-stock-api';
 import MoneyInput, { euroText } from '../fields/MoneyInput';
 import {
@@ -27,7 +29,7 @@ type Values = { amount: string; minimum: string; maximum: string };
 export default function ItemPriceEditor({
   variantId,
   backendBaseUrl,
-  readiness,
+  readiness: sellingRead,
   target,
   stored,
   onRefresh,
@@ -36,7 +38,8 @@ export default function ItemPriceEditor({
 }: {
   variantId: string;
   backendBaseUrl: string;
-  readiness: CatalogSellingDetail;
+  /** Price writes start only from a fresh selling read. */
+  readiness: FreshData<CatalogSellingDetail>;
   target: { collection: 'releases' | 'distro'; recordId: string };
   /** The draft from the workspace read, or unknown when that read could not include drafts. */
   stored: DraftLookup;
@@ -44,6 +47,7 @@ export default function ItemPriceEditor({
   onDraftChange(draft: PriceDraft | null): void;
   onLeaveGuard?(guard: (() => boolean) | null): void;
 }) {
+  const readiness = sellingRead.value;
   const initial = readiness.state === 'setup_required' ? readiness : null;
   const detail = readiness.state === 'ready' ? readiness.detail : null;
   const blocked = readiness.state === 'blocked' ? readiness : null;
@@ -93,7 +97,8 @@ export default function ItemPriceEditor({
       .then(async (found) => {
         // A draft that already matches the live price was applied; drop it quietly.
         if (found && live && samePrice(live, found.price)) {
-          await clearPriceDraft(backendBaseUrl, found);
+          const applied = found;
+          await writeFromFresh(sellingRead, () => clearPriceDraft(backendBaseUrl, applied));
           found = null;
         }
         if (!active) return;
@@ -115,13 +120,12 @@ export default function ItemPriceEditor({
 
   useEffect(() => {
     onLeaveGuard?.(() => queuedSaves.current === 0);
-    const warn = (event: BeforeUnloadEvent) => {
+    const stopWarning = onStaffLeave((event) => {
       if (queuedSaves.current > 0) event.preventDefault();
-    };
-    window.addEventListener('beforeunload', warn);
+    });
     return () => {
       onLeaveGuard?.(null);
-      window.removeEventListener('beforeunload', warn);
+      stopWarning();
       clearTimeout(timer.current);
     };
   }, [onLeaveGuard]);
@@ -153,22 +157,24 @@ export default function ItemPriceEditor({
     const chosenFormat = initial ? (initial.itemType ?? format) : '';
     try {
       if (live && samePrice(live, price)) {
-        if (current) await clearPriceDraft(backendBaseUrl, current);
+        if (current) await writeFromFresh(sellingRead, () => clearPriceDraft(backendBaseUrl, current));
         remember(null);
       } else {
         remember(
-          await savePriceDraft(
-            backendBaseUrl,
-            {
-              collection: target.collection,
-              recordId: target.recordId,
-              price,
-              // The format is checked when the first price is published; a draft may wait for it.
-              ...(chosenFormat ? { itemType: chosenFormat } : {}),
-              liveAmountWhenStaged: live ? priceAmount(live) : null,
-              attempt: null,
-            },
-            current?.revision ?? null,
+          await writeFromFresh(sellingRead, () =>
+            savePriceDraft(
+              backendBaseUrl,
+              {
+                collection: target.collection,
+                recordId: target.recordId,
+                price,
+                // The format is checked when the first price is published; a draft may wait for it.
+                ...(chosenFormat ? { itemType: chosenFormat } : {}),
+                liveAmountWhenStaged: live ? priceAmount(live) : null,
+                attempt: null,
+              },
+              current?.revision ?? null,
+            ),
           ),
         );
       }
@@ -218,7 +224,7 @@ export default function ItemPriceEditor({
     try {
       await saveQueue.current;
       const current = draftRef.current;
-      if (current) await clearPriceDraft(backendBaseUrl, current);
+      if (current) await writeFromFresh(sellingRead, () => clearPriceDraft(backendBaseUrl, current));
       remember(null);
       show(live);
       setMessage('');
@@ -235,7 +241,9 @@ export default function ItemPriceEditor({
     if (!resume) return;
     setBusy(true);
     try {
-      const result = await createInternalStockApi({ backendBaseUrl }).initializePrice(variantId, resume);
+      const result = await writeFromFresh(sellingRead, () =>
+        createInternalStockApi({ backendBaseUrl }).initializePrice(variantId, resume),
+      );
       setError(result.status === 'needs_review');
       setMessage(
         result.status === 'needs_review'

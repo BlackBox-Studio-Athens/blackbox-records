@@ -36,13 +36,12 @@ export async function readRevisionContent(
   return { ...data, artist: artist?.id ?? '' };
 }
 
-export async function readStaffReviewRevisions(
-  runtime: EmDashRuntime,
+export async function readStaffRevisions(
   db: D1Database,
-  targets: ReadonlyMap<string, { collection: string; entryId: string; locale: string | null }>,
+  targets: ReadonlyMap<string, { collection: string; entryId: string }>,
 ) {
   const ids = [...targets.keys()];
-  if (!ids.length) return new Map<string, RevisionContent>();
+  if (!ids.length) return new Map<string, RevisionContent & { id: string }>();
   const source =
     ids.length === 1
       ? 'FROM revisions r WHERE r.id = ?'
@@ -52,19 +51,30 @@ export async function readStaffReviewRevisions(
     .bind(ids.length === 1 ? ids[0] : JSON.stringify(ids))
     .all<{ id: string; collection: string; entryId: string; data: string }>();
   const dataSchema = z.record(z.string(), z.unknown());
+  return new Map(
+    results.map((row) => {
+      const target = targets.get(row.id);
+      if (!target || target.entryId !== row.entryId || target.collection !== row.collection)
+        throw new Error('Saved changes could not be loaded.');
+      return [row.id, { ...row, data: dataSchema.parse(JSON.parse(row.data)) }];
+    }),
+  );
+}
+
+export async function readStaffReviewRevisions(
+  runtime: EmDashRuntime,
+  db: D1Database,
+  targets: ReadonlyMap<string, { collection: string; entryId: string; locale: string | null }>,
+) {
   const translations = new Set<string>();
   const translationKey = (group: string, locale: string | null) => JSON.stringify([group, locale]);
-  const revisions = results.map((row) => {
-    const target = targets.get(row.id);
-    if (!target || target.entryId !== row.entryId || target.collection !== row.collection)
-      throw new Error('Saved changes could not be loaded.');
-    const revision = { ...row, data: dataSchema.parse(JSON.parse(row.data)) };
-    if ((row.collection === 'releases' || row.collection === 'news') && Object.hasOwn(revision.data, '_references')) {
+  const revisions = await readStaffRevisions(db, targets);
+  for (const [id, revision] of revisions) {
+    if (['releases', 'news'].includes(revision.collection) && Object.hasOwn(revision.data, '_references')) {
       const group = artistReference(revision)?.[0];
-      if (group) translations.add(translationKey(group, target.locale));
+      if (group) translations.add(translationKey(group, targets.get(id)!.locale));
     }
-    return { revision, locale: target.locale };
-  });
+  }
   const artists = new Map<string, string>();
   if (translations.size) {
     const { results } = await db
@@ -79,7 +89,8 @@ export async function readStaffReviewRevisions(
     for (const { key, id } of results) if (id) artists.set(key, id);
   }
   const projected = await Promise.all(
-    revisions.map(async ({ revision, locale }) => {
+    [...revisions].map(async ([id, revision]) => {
+      const { locale } = targets.get(id)!;
       const data = await readRevisionContent(runtime, revision, (group) =>
         group === undefined ? undefined : artists.get(translationKey(group, locale)),
       );

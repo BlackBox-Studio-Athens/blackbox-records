@@ -1,4 +1,21 @@
 export type paths = {
+    "/_emdash/api/blackbox/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Select a record by collection and ID, or list saved changes with the optional changes filters. */
+        get: operations["readStaffWorkspace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/internal/": {
         parameters: {
             query?: never;
@@ -1015,6 +1032,246 @@ export type components = {
                 visits: number;
             }[];
         };
+        StaffRecordResponse: {
+            data: {
+                artistTitle: {
+                    /** @enum {string} */
+                    kind: "ready";
+                    value: string | null;
+                } | {
+                    /** @enum {string} */
+                    kind: "unavailable";
+                };
+                catalogNumbers: {
+                    /** @enum {string} */
+                    kind: "ready";
+                    value: {
+                        items: {
+                            catalogNumber: string;
+                            releaseId: string;
+                            slug: string;
+                            /** @enum {string} */
+                            status: "draft" | "published";
+                            title: string;
+                        }[];
+                        nextFreeNumber: string;
+                    } | null;
+                } | {
+                    /** @enum {string} */
+                    kind: "unavailable";
+                };
+                commerce: {
+                    publication: {
+                        /** @enum {string} */
+                        kind: "ready";
+                        value: {
+                            [key: string]: unknown;
+                        } & components["schemas"]["CatalogItemPublishDetail"];
+                    } | {
+                        /** @enum {string} */
+                        kind: "unavailable";
+                    };
+                    selling: {
+                        /** @enum {string} */
+                        kind: "ready";
+                        value: {
+                            [key: string]: unknown;
+                        } & components["schemas"]["CatalogSellingDetail"];
+                    } | {
+                        /** @enum {string} */
+                        kind: "unavailable";
+                    };
+                    stock: {
+                        /** @enum {string} */
+                        kind: "ready";
+                        value: {
+                            [key: string]: unknown;
+                        } & components["schemas"]["InternalStockDetail"];
+                    } | {
+                        /** @enum {string} */
+                        kind: "unavailable";
+                    };
+                    variantId: string;
+                } | null;
+                coverMedia: {
+                    /** @enum {string} */
+                    kind: "ready";
+                    value: {
+                        alt: string | null;
+                        filename: string;
+                        height?: number;
+                        id: string;
+                        storageKey: string;
+                        width?: number;
+                    } | null;
+                } | {
+                    /** @enum {string} */
+                    kind: "unavailable";
+                };
+                entryChanges: {
+                    /** @enum {string} */
+                    kind: "ready";
+                    value: {
+                        /** @enum {string} */
+                        kind: "draft";
+                        priceDraft: boolean;
+                    } | {
+                        changedFields: string[];
+                        /** @enum {string} */
+                        kind: "published";
+                        priceDraft: boolean;
+                    };
+                } | {
+                    /** @enum {string} */
+                    kind: "unavailable";
+                };
+                /** @enum {boolean} */
+                priceDraftsUnavailable?: true;
+                publicationSummary: {
+                    /** @enum {string} */
+                    kind: "ready";
+                    value: {
+                        completedAt?: number;
+                        failureReason?: string;
+                        /** Format: uuid */
+                        id: string;
+                        requestedAt: number;
+                        stage?: string;
+                        /** @enum {string} */
+                        status: "pending" | "live" | "failed";
+                    } | null;
+                } | {
+                    /** @enum {string} */
+                    kind: "unavailable";
+                };
+                record: {
+                    _rev: string;
+                    item: {
+                        data: {
+                            [key: string]: unknown;
+                        };
+                        draftRevisionId: string | null;
+                        id: string;
+                        liveRevisionId: string | null;
+                        slug: string | null;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                } & {
+                    [key: string]: unknown;
+                };
+                reviewCount: {
+                    /** @enum {string} */
+                    kind: "ready";
+                    value: {
+                        count: number;
+                        /** @enum {boolean} */
+                        total: true;
+                    } | {
+                        atLeast: number;
+                        /** @enum {boolean} */
+                        total: false;
+                    };
+                } | {
+                    /** @enum {string} */
+                    kind: "unavailable";
+                };
+                workspace: {
+                    acceptedData: {
+                        [key: string]: unknown;
+                    } | null;
+                    acceptedRevisionId: string | null;
+                    artistTitle: string | null;
+                    /** @enum {string} */
+                    collection: "releases" | "distro";
+                    data: {
+                        [key: string]: unknown;
+                    };
+                    draftRevisionId: string | null;
+                    id: string;
+                    liveRevisionId: string | null;
+                    priceDraft?: {
+                        [key: string]: unknown;
+                    } | null;
+                    /** @enum {string} */
+                    publicationState: "draft" | "pending" | "published" | "changes";
+                    selling: ({
+                        amountMinor: number | null;
+                        catalogAvailability: string;
+                        currencyCode: string | null;
+                        freshUntil: string | null;
+                        itemType: string | null;
+                        onlineQuantity: number | null;
+                        preorderOpen: boolean;
+                        quantity: number | null;
+                        storeItemSlug: string;
+                        variantId: string;
+                    } & {
+                        [key: string]: unknown;
+                    }) | null;
+                    slug: string | null;
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+            /** @enum {boolean} */
+            success: true;
+        };
+        StaffReviewChangesResponse: {
+            data: {
+                items: ({
+                    acceptedData?: {
+                        [key: string]: unknown;
+                    } | null;
+                    acceptedRevisionId: string | null;
+                    artistTitle: string | null;
+                    collection: string;
+                    data: {
+                        [key: string]: unknown;
+                    };
+                    draftRevisionId: string | null;
+                    id: string;
+                    liveRevisionId: string | null;
+                    priceDraft?: {
+                        [key: string]: unknown;
+                    } | null;
+                    /** @enum {string} */
+                    publicationState: "draft" | "pending" | "published" | "changes";
+                    selling: ({
+                        amountMinor: number | null;
+                        catalogAvailability: string;
+                        currencyCode: string | null;
+                        freshUntil: string | null;
+                        itemType: string | null;
+                        onlineQuantity: number | null;
+                        preorderOpen: boolean;
+                        quantity: number | null;
+                        storeItemSlug: string;
+                        variantId: string;
+                    } & {
+                        [key: string]: unknown;
+                    }) | null;
+                    sellingDetail?: {
+                        /** @enum {string} */
+                        kind: "ready";
+                        value: {
+                            [key: string]: unknown;
+                        } & components["schemas"]["CatalogSellingDetail"];
+                    } | {
+                        /** @enum {string} */
+                        kind: "unavailable";
+                    };
+                    slug: string | null;
+                } & {
+                    [key: string]: unknown;
+                })[];
+                nextCursor?: string;
+                /** @enum {boolean} */
+                priceDraftsUnavailable?: true;
+            };
+            /** @enum {boolean} */
+            success: true;
+        };
         StaffStatsReport: {
             breakdowns: {
                 /** @enum {string} */
@@ -1107,6 +1364,65 @@ export type components = {
 };
 export type $defs = Record<string, never>;
 export interface operations {
+    readStaffWorkspace: {
+        parameters: {
+            query: {
+                /** @description Required for a record read. Use releases or distro. */
+                collection?: string;
+                cursor?: string;
+                /** @description Required for a record read. */
+                id?: string;
+                /** @description Review changes returns at most 25 rows. */
+                limit?: number;
+                q?: string;
+                scope?: "all" | "website" | "catalog";
+                view: "record" | "changes";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A saved record with its editor state, or one page of Review changes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaffRecordResponse"] | components["schemas"]["StaffReviewChangesResponse"];
+                };
+            };
+            /** @description Invalid record selection. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Staff access required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Record unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workspace unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getInternalApiDiscovery: {
         parameters: {
             query?: never;

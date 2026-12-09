@@ -36,11 +36,11 @@ import {
 import { getInternalStockApiBaseUrl } from '../../lib/backend/internal-stock-api';
 import { publicationHistoryEvent, type PublicationHistoryFilter } from '../../lib/publication-history-events';
 import {
+  followStaffLink,
   returnStaffTask,
   staffEntry,
   staffEntryName,
   staffEntryNameEvent,
-  staffLink,
   staffTarget,
 } from '../../lib/staff-navigation';
 import { acquireLenisModalLock } from '../../lib/lenis-scroll';
@@ -187,6 +187,14 @@ export default function StaffShell({
   const historyUrl = useRef('');
   const menuUnlock = useRef<(() => void) | undefined>(undefined);
   const menuButton = useRef<HTMLButtonElement>(null);
+  // After a link in the phone menu opens another screen, focus goes to that screen, not back to Menu.
+  const leftByLink = useRef(false);
+  const [menuReturn] = useState(() => ({
+    get current(): HTMLElement | null {
+      const main = document.getElementById('main');
+      return leftByLink.current ? (main?.querySelector<HTMLElement>('h1[tabindex]') ?? main) : menuButton.current;
+    },
+  }));
   const menuScrollRootRef = useCallback((root: HTMLDivElement | null) => {
     menuUnlock.current?.();
     menuUnlock.current = root ? acquireLenisModalLock(root) : undefined;
@@ -225,7 +233,8 @@ export default function StaffShell({
         !staffTarget(link.href, window.location.origin)
       )
         return;
-      link.href = staffLink(link.href);
+      event.preventDefault();
+      followStaffLink(link.href);
     };
     const preserveEntry = () => void staffEntry();
     window.document.addEventListener('click', links);
@@ -236,7 +245,16 @@ export default function StaffShell({
     };
   }, []);
   useEffect(() => {
-    const update = () => setLocation(window.location.pathname + window.location.search);
+    let visit = staffEntry().visit;
+    const update = () => {
+      setLocation(window.location.pathname + window.location.search);
+      // Another screen closes the menu, history or palette, as a page load did.
+      const next = staffEntry().visit;
+      if (next === visit) return;
+      visit = next;
+      leftByLink.current = true;
+      setOverlay(noOverlay);
+    };
     update();
     setCollapsed(readSidebarCollapsed());
     if (/Mac|iPhone|iPad/.test(navigator.platform)) setShortcut({ label: '⌘K', keys: 'Meta+K' });
@@ -403,7 +421,10 @@ export default function StaffShell({
         open={expanded}
         onOpenChange={setExpanded}
         openMobile={overlay.kind === 'menu'}
-        onOpenMobileChange={(open) => setOverlay(open ? { kind: 'menu' } : noOverlay)}
+        onOpenMobileChange={(open) => {
+          leftByLink.current = false;
+          setOverlay(open ? { kind: 'menu' } : noOverlay);
+        }}
         className="staff-frame"
         style={{ '--sidebar-width': '248px', '--sidebar-width-icon': '64px' } as CSSProperties}
       >
@@ -413,7 +434,7 @@ export default function StaffShell({
           mobileTitle="Staff navigation"
           mobileClassName="cms-surface staff-sidebar staff-navigation-drawer"
           mobileRef={menuScrollRootRef}
-          mobileReturnFocus={menuButton}
+          mobileReturnFocus={menuReturn}
         >
           <SidebarHeader className="staff-side-head">
             <a className="staff-brand" href={overviewPlace.href} aria-label="BlackBox Records Staff">
@@ -533,7 +554,10 @@ export default function StaffShell({
               className="staff-menu-trigger"
               aria-label="Menu"
               aria-expanded={overlay.kind === 'menu'}
-              onClick={() => setOverlay({ kind: 'menu' })}
+              onClick={() => {
+                leftByLink.current = false;
+                setOverlay({ kind: 'menu' });
+              }}
             >
               <Menu aria-hidden="true" />
             </Button>

@@ -391,6 +391,73 @@ const server = createServer(async (req, res) => {
       return res.end(pixels);
     }
     if (url.pathname === '/_emdash/api/blackbox/workspace') {
+      // The Worker's combined record read, composed from this fixture's own record, workspace and commerce reads.
+      if (url.searchParams.get('view') === 'record') {
+        const self = `http://127.0.0.1:${server.address().port}`;
+        const get = async (path) => {
+          const response = await fetch(self + path);
+          return response.ok ? await response.json() : null;
+        };
+        const ready = (value) => (value ? { kind: 'ready', value } : { kind: 'unavailable' });
+        const collection = url.searchParams.get('collection');
+        const id = encodeURIComponent(url.searchParams.get('id') ?? '');
+        const record = await get(`/_emdash/api/content/${collection}/${id}`);
+        if (!record) return fail(404);
+        const summary = await get(`/_emdash/api/blackbox/workspace?collection=${collection}&id=${id}`);
+        const workspace = summary?.data?.items?.[0] ?? null;
+        const variantId = workspace?.selling?.variantId;
+        const part = async (name) =>
+          ready(await get(`/api/internal/variants/${encodeURIComponent(variantId)}/${name}`));
+        const reference = (value) => (typeof value === 'string' ? value : value?.id);
+        const artistId = reference(record.data.item.data.artist);
+        const coverId = reference(record.data.item.data.cover_image);
+        const part3 = async (path, pick) => {
+          const found = path ? await get(path) : { data: null };
+          return found ? { kind: 'ready', value: pick(found.data) } : { kind: 'unavailable' };
+        };
+        return ok({
+          record: record.data,
+          workspace,
+          entryChanges: (await get(
+            `/_emdash/api/blackbox/workspace?view=entry-changes&collection=${collection}&id=${id}`,
+          )) ?? {
+            kind: 'unavailable',
+          },
+          reviewCount: (await get('/_emdash/api/blackbox/workspace?view=review-count')) ?? { kind: 'unavailable' },
+          ...(summary?.data?.priceDraftsUnavailable ? { priceDraftsUnavailable: true } : {}),
+          artistTitle: await part3(
+            artistId && `/_emdash/api/content/artists/${encodeURIComponent(artistId)}`,
+            (data) => (data ? String(data.item.data.title ?? data.item.slug) : null),
+          ),
+          catalogNumbers: await part3(
+            collection === 'releases' && '/_emdash/api/blackbox/release-catalog-numbers',
+            (data) => data,
+          ),
+          coverMedia: await part3(
+            coverId && `/_emdash/api/media/${encodeURIComponent(coverId)}`,
+            (data) => data?.item ?? null,
+          ),
+          // The latest website attempt that includes this record, as the Worker's publication summary.
+          publicationSummary: await (async () => {
+            const read = await get('/_emdash/api/blackbox/publications');
+            if (!read) return { kind: 'unavailable' };
+            const latest = (read.items ?? read.data?.items ?? []).find((item) =>
+              item.entries?.some((entry) => entry.recordId === url.searchParams.get('id')),
+            );
+            if (!latest) return { kind: 'ready', value: null };
+            const { id: attempt, status, requestedAt, completedAt, stage, failureReason } = latest;
+            return { kind: 'ready', value: { id: attempt, status, requestedAt, completedAt, stage, failureReason } };
+          })(),
+          commerce: variantId
+            ? {
+                variantId,
+                stock: await part('stock'),
+                selling: await part('selling'),
+                publication: await part('publication'),
+              }
+            : null,
+        });
+      }
       if ((!url.search || url.searchParams.get('view') === 'overview') && state.overviewDraftDelay)
         await new Promise((resolve) => setTimeout(resolve, state.overviewDraftDelay));
       if ((!url.search || url.searchParams.get('view') === 'overview') && state.overviewDraftFailure) return fail(503);
@@ -535,10 +602,18 @@ const server = createServer(async (req, res) => {
       // total covers the whole collection, as the Worker list read does.
       // The Staff list read is strict: rows carry no editor revision or live copy.
       const listRead = collection && !id && !url.searchParams.has('variantId');
+      const page = items.slice(offset, offset + limit).map((item) => ({ ...item }));
+      // Review changes rows carry their selling state, as the Worker's changes read does.
+      if (url.searchParams.get('view') === 'changes')
+        for (const row of page)
+          if (row.selling) {
+            const response = await fetch(
+              `http://127.0.0.1:${server.address().port}/api/internal/variants/${encodeURIComponent(row.selling.variantId)}/selling`,
+            );
+            row.sellingDetail = response.ok ? { kind: 'ready', value: await response.json() } : { kind: 'unavailable' };
+          }
       return ok({
-        items: items
-          .slice(offset, offset + limit)
-          .map(({ _rev, liveData, ...item }) => (listRead ? item : { ...item, _rev, liveData })),
+        items: page.map(({ _rev, liveData, ...item }) => (listRead ? item : { ...item, _rev, liveData })),
         total: (records[collection] ?? []).length,
         nextCursor: items.length > offset + limit ? String(offset + limit) : undefined,
       });

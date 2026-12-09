@@ -10,7 +10,7 @@ import {
   type StoreItemOptionRepository,
   type VariantStripeMappingRepository,
 } from '../../../domain/commerce/repositories/spi';
-import { catalogPriceChangeSchema, readCatalogPrice } from './change-catalog-price';
+import { catalogPriceChangeSchema, readMappedCatalogPrice } from './change-catalog-price';
 import {
   createStripeCatalogLookupKey,
   createStripeCatalogMetadata,
@@ -120,7 +120,7 @@ export async function readCatalogSelling(deps: Dependencies, variant: string, ac
   const mapping = await deps.mappings.findByVariantId(record.variantId);
   if (mapping) {
     try {
-      return { state: 'ready' as const, detail: await readCatalogPrice(deps, variant) };
+      return { state: 'ready' as const, detail: await readMappedCatalogPrice(deps, record, mapping) };
     } catch (error) {
       if (!(error instanceof CatalogPriceConflictError)) throw error;
       return {

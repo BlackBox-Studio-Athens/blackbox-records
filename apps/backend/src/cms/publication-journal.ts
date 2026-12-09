@@ -77,20 +77,42 @@ export async function readPublication(db: D1Database, environment: 'local' | 'ua
   return row ? publicationSchema.parse(row) : null;
 }
 
+const recentPublicationsWindow = `WHERE environment = ? AND (status <> 'pending' OR ${runtimePublicationCiRunFilter})
+  ORDER BY rowid DESC LIMIT 10`;
+const recentPublicationFields = `id, status, requested_at AS requestedAt, completed_at AS completedAt,
+  stage, failure_code AS failureReason`;
+const recentPublicationSchema = publicationSchema
+  .pick({ id: true, status: true, requestedAt: true, completedAt: true })
+  .extend({ stage: z.string().nullable(), failureReason: z.string().nullable() });
+
 export async function readRecentPublications(db: D1Database, environment: 'local' | 'uat' | 'prd') {
   environmentSchema.parse(environment);
   const { results } = await db
-    .prepare(
-      `SELECT id, status, requested_at AS requestedAt, completed_at AS completedAt, stage, failure_code AS failureReason
-      FROM _blackbox_publications WHERE environment = ? AND (status <> 'pending' OR ${runtimePublicationCiRunFilter})
-      ORDER BY rowid DESC LIMIT 10`,
-    )
+    .prepare(`SELECT ${recentPublicationFields} FROM _blackbox_publications ${recentPublicationsWindow}`)
     .bind(environment)
     .all();
-  const summary = publicationSchema
-    .pick({ id: true, status: true, requestedAt: true, completedAt: true })
-    .extend({ stage: z.string().nullable(), failureReason: z.string().nullable() });
-  return results.map((item) => publicationSummary(summary.parse(item)));
+  return results.map((item) => publicationSummary(recentPublicationSchema.parse(item)));
+}
+
+export async function readRecentRecordPublication(
+  db: D1Database,
+  environment: 'local' | 'uat' | 'prd',
+  collection: string,
+  recordId: string,
+) {
+  const row = await db
+    .prepare(
+      `WITH recent AS MATERIALIZED (
+        SELECT rowid AS position, ${recentPublicationFields}, request_json, requested_revision
+        FROM _blackbox_publications ${recentPublicationsWindow}
+      )
+      SELECT id, status, requestedAt, completedAt, stage, failureReason FROM recent p
+      WHERE EXISTS (SELECT 1 FROM (${publicationTargetsSql}) target WHERE target.collection = ? AND target.record_id = ?)
+      ORDER BY position DESC LIMIT 1`,
+    )
+    .bind(environment, collection, recordId)
+    .first();
+  return row ? publicationSummary(recentPublicationSchema.parse(row)) : null;
 }
 
 export const publicationHistoryQuery = z

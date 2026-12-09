@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { freshData, writeFromFresh, type FreshData } from '../../lib/staff-query';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -24,8 +25,9 @@ export type DiscardTarget = { key: string; collection: string; recordId: string;
 export type Discard =
   | { kind: 'idle' }
   | { kind: 'preparing'; key: string }
-  | { kind: 'confirming'; candidates: DiscardCandidate[]; skipped: string[] }
-  | { kind: 'discarding'; candidates: DiscardCandidate[] };
+  // The saved versions read just before confirming; Discard writes only from these fresh reads.
+  | { kind: 'confirming'; candidates: FreshData<DiscardCandidate[]>; skipped: string[] }
+  | { kind: 'discarding'; candidates: FreshData<DiscardCandidate[]> };
 
 /** Why a change keeps its saved version: the true reason, read from its current state. */
 function keptReason(record: EditorialRecord | undefined) {
@@ -92,7 +94,7 @@ export function useSavedChangeDiscard(
       // Remove unpublished releases before their artists; retain each exact reviewed revision.
       candidates.sort((a, b) => Number(a.record.collection === 'artists') - Number(b.record.collection === 'artists'));
       onMessage('');
-      setDiscard({ kind: 'confirming', candidates, skipped });
+      setDiscard({ kind: 'confirming', candidates: freshData(candidates), skipped });
     } catch (error) {
       onMessage(error instanceof Error ? error.message : 'We could not load the latest saved versions. Retry.');
       setDiscard({ kind: 'idle' });
@@ -105,17 +107,19 @@ export function useSavedChangeDiscard(
     setDiscard({ kind: 'discarding', candidates });
     const discarded = new Set<string>();
     try {
-      for (const candidate of candidates) {
-        const collection = candidate.record.collection!;
-        const existing = Boolean(candidate.record.liveRevisionId);
-        await editorialRequest(
-          base,
-          `content/${collection}/${encodeURIComponent(candidate.record.id)}${existing ? '/discard-draft' : ''}`,
-          { _rev: candidate.document._rev, ...(!existing ? { confirm: true } : {}) },
-          existing ? 'POST' : 'DELETE',
-        );
-        discarded.add(key(candidate.record));
-      }
+      await writeFromFresh(candidates, async (fresh) => {
+        for (const candidate of fresh) {
+          const collection = candidate.record.collection!;
+          const existing = Boolean(candidate.record.liveRevisionId);
+          await editorialRequest(
+            base,
+            `content/${collection}/${encodeURIComponent(candidate.record.id)}${existing ? '/discard-draft' : ''}`,
+            { _rev: candidate.document._rev, ...(!existing ? { confirm: true } : {}) },
+            existing ? 'POST' : 'DELETE',
+          );
+          discarded.add(key(candidate.record));
+        }
+      });
     } catch (error) {
       onMessage(
         error instanceof EditorialApiError && error.status === 409
@@ -139,13 +143,13 @@ export function useSavedChangeDiscard(
         {(discard.kind === 'confirming' || discard.kind === 'discarding') && (
           <>
             <AlertDialogHeader>
-              <AlertDialogTitle>Discard {changes(discard.candidates.length)}?</AlertDialogTitle>
+              <AlertDialogTitle>Discard {changes(discard.candidates.value.length)}?</AlertDialogTitle>
               <AlertDialogDescription>
                 Published entries return to their live version. New entries move to trash. The public site stays
                 unchanged.
               </AlertDialogDescription>
               <ul className="max-h-60 overflow-y-auto text-sm">
-                {discard.candidates.map(({ record }) => (
+                {discard.candidates.value.map(({ record }) => (
                   <li key={key(record)}>
                     {title(record)} · {record.liveRevisionId ? 'Restore live version' : 'Move new draft to trash'}
                   </li>

@@ -8,6 +8,7 @@ import {
   type ReleaseCatalogNumbers,
 } from '@blackbox/content-model';
 import { readReleaseCatalogNumbers } from '../../lib/backend/editorial-api';
+import { openedCatalogNumbers } from './record-reads';
 import { Button } from '../ui/button';
 import { Field, FieldError, FieldLabel } from '../ui/field';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '../ui/input-group';
@@ -72,9 +73,20 @@ export default function CatalogNumberField({
   useEffect(() => {
     const controller = new AbortController();
     setNumbers(undefined);
-    readReleaseCatalogNumbers(base, controller.signal).then(setNumbers, () => {
-      if (!controller.signal.aborted) setNumbers(null);
-    });
+    const read = () =>
+      readReleaseCatalogNumbers(base, controller.signal).then(setNumbers, () => {
+        if (!controller.signal.aborted) setNumbers(null);
+      });
+    // The record's opening read carries the numbers; unavailable there shows as unchecked, as a failed read does.
+    const opened = recordId ? openedCatalogNumbers(base, recordId) : undefined;
+    if (!opened) void read();
+    else
+      void opened.then((answer) => {
+        if (controller.signal.aborted) return;
+        if (answer.kind === 'ready') setNumbers(answer.value);
+        else if (answer.kind === 'unavailable') setNumbers(null);
+        else void read();
+      });
     return () => controller.abort();
   }, [base, recordId]);
   useEffect(() => {

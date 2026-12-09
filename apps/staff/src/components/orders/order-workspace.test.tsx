@@ -14,6 +14,8 @@ import OrderDetail, { boxNowTrackingUrl, money, notificationStatus } from './Ord
 import { exampleOrder } from './order-fixtures.test-support.ts';
 import OrderWorkspace from './OrderWorkspace';
 import { writeStaffLocation } from '../../lib/staff-navigation';
+import { freshData } from '../../lib/staff-query';
+import type * as StaffQuery from '../../lib/staff-query';
 
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof React>()),
@@ -23,8 +25,16 @@ vi.mock('./order-workspace', async (importOriginal) => {
   const actual = await importOriginal<{ createOrderWorkspace: typeof createOrderWorkspace }>();
   return { ...actual, createOrderWorkspace: vi.fn(actual.createOrderWorkspace) };
 });
-vi.mock('../../lib/staff-query', () => ({ useStaffRead: vi.fn() }));
+vi.mock('../../lib/staff-query', async (original) => ({
+  ...(await original<typeof StaffQuery>()),
+  useStaffRead: vi.fn(),
+}));
 vi.mock('../../lib/staff-navigation', () => ({
+  // The screen follows its own Back and Forward through the window listener this test captures.
+  onStaffPop: vi.fn((follow: () => void) => {
+    window.addEventListener('popstate', follow);
+    return () => window.removeEventListener('popstate', follow);
+  }),
   writeStaffLocation: vi.fn(),
   staffPages: vi.fn(() => []),
   rememberStaffPosition: vi.fn(),
@@ -469,7 +479,7 @@ describe('Order dispatch', () => {
     const client = { ...api(), setDispatch: vi.fn(async () => shipped) };
     const workspace = createOrderWorkspace(client);
     await workspace.lookup('cs_test_example');
-    await expect(workspace.setDispatch(true)).resolves.toBeNull();
+    await expect(workspace.setDispatch(freshData(exampleOrder), true)).resolves.toBeNull();
     expect(client.setDispatch).toHaveBeenCalledWith('cs_test_example', {
       shipped: true,
       expectedShipped: false,
@@ -477,7 +487,9 @@ describe('Order dispatch', () => {
     });
     expect(workspace.getSnapshot().detail.data).toBe(shipped);
     client.setDispatch.mockRejectedValueOnce(new InternalOrderApiError(409));
-    await expect(workspace.setDispatch(false)).resolves.toContain('Another operator changed this order');
+    await expect(workspace.setDispatch(freshData(exampleOrder), false)).resolves.toContain(
+      'Another operator changed this order',
+    );
     expect(client.detail).toHaveBeenCalledTimes(2);
   });
 
@@ -486,7 +498,7 @@ describe('Order dispatch', () => {
     const client = { ...api(), setDispatch: vi.fn(async () => saved) };
     const workspace = createOrderWorkspace(client);
     await workspace.lookup('cs_test_example');
-    await expect(workspace.setDispatch(true, false)).resolves.toBeNull();
+    await expect(workspace.setDispatch(freshData(exampleOrder), true, false)).resolves.toBeNull();
     expect(client.setDispatch).toHaveBeenCalledWith('cs_test_example', {
       shipped: true,
       expectedShipped: false,
@@ -563,14 +575,14 @@ describe('Order dispatch', () => {
     const workspace = createOrderWorkspace(client);
     await workspace.lookup('cs_test_example');
     const carrier = { lockerUsed: { lockerId: '7721', name: 'Locker' }, parcelNumbers: ['9876543210'] };
-    await workspace.setDispatch(true, true, carrier);
+    await workspace.setDispatch(freshData(exampleOrder), true, true, carrier);
     expect(client.setDispatch).toHaveBeenLastCalledWith('cs_test_example', {
       shipped: true,
       expectedShipped: false,
       sendShippingEmail: true,
       ...carrier,
     });
-    await workspace.setDispatch(false, true, carrier);
+    await workspace.setDispatch(freshData(exampleOrder), false, true, carrier);
     expect(client.setDispatch).toHaveBeenLastCalledWith('cs_test_example', {
       shipped: false,
       expectedShipped: true,

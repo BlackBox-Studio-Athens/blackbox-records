@@ -4,7 +4,10 @@ import type {
   CatalogOperation,
   CatalogOperationRepository,
   RuntimeCatalogRepository,
+  RuntimeCatalogRecord,
+  StoreItemOptionRecord,
   StoreItemOptionRepository,
+  VariantStripeMappingRecord,
   VariantStripeMappingRepository,
 } from '../../../domain/commerce/repositories/spi';
 import {
@@ -58,16 +61,30 @@ type Dependencies = {
 };
 
 export async function readCatalogPriceState(
-  deps: Pick<Dependencies, 'environment' | 'catalog' | 'mappings'> & {
-    gateway: Pick<StripeCatalogGateway, 'retrieveDefaultPrice'>;
-  },
+  deps: PriceReadDependencies & Pick<Dependencies, 'catalog' | 'mappings'>,
   variant: string,
 ) {
   const variantId = parseVariantId(variant);
   const item = await deps.catalog.findByVariantId(variantId);
   const record = item && (await deps.catalog.findByStoreItem(item));
   const mapping = await deps.mappings.findByVariantId(variantId);
-  if (!item || !record || record.catalogRevision < 1 || !mapping?.stripeProductId)
+  if (!item || !record || !mapping) throw new CatalogPriceConflictError('Item setup is incomplete.');
+  const { current, price } = await verifyCatalogPrice(deps, item, record, mapping);
+  return { variantId, item, record, mapping, current, price };
+}
+
+type PriceReadDependencies = {
+  environment: StripeCatalogEnvironment;
+  gateway: Pick<StripeCatalogGateway, 'retrieveDefaultPrice'>;
+};
+
+async function verifyCatalogPrice(
+  deps: PriceReadDependencies,
+  item: StoreItemOptionRecord,
+  record: RuntimeCatalogRecord,
+  mapping: VariantStripeMappingRecord,
+) {
+  if (record.catalogRevision < 1 || !mapping.stripeProductId)
     throw new CatalogPriceConflictError('Item setup is incomplete.');
   const current = await deps.gateway.retrieveDefaultPrice(mapping.stripeProductId);
   const price = current && createStoreOfferPriceFromCatalogPrice(current);
@@ -85,16 +102,34 @@ export async function readCatalogPriceState(
     )
   )
     throw new CatalogPriceConflictError('Current price requires reconciliation.');
-  return { variantId, item, record, mapping, current, price };
+  return { current, price };
 }
 
 export async function readCatalogPrice(deps: Omit<Dependencies, 'journal'>, variant: string) {
   const { variantId, record, price } = await readCatalogPriceState(deps, variant);
+  return catalogPriceDetail(deps.environment, variantId, record, price);
+}
+
+export async function readMappedCatalogPrice(
+  deps: PriceReadDependencies,
+  record: RuntimeCatalogRecord,
+  mapping: VariantStripeMappingRecord,
+) {
+  const { price } = await verifyCatalogPrice(deps, record, record, mapping);
+  return catalogPriceDetail(deps.environment, record.variantId, record, price);
+}
+
+function catalogPriceDetail(
+  environment: StripeCatalogEnvironment,
+  variantId: StoreItemOptionRecord['variantId'],
+  record: RuntimeCatalogRecord,
+  price: NonNullable<ReturnType<typeof createStoreOfferPriceFromCatalogPrice>>,
+) {
   const { display: _display, ...commandPrice } = price;
   return {
     variantId,
     expectedRevision: record.catalogRevision,
-    requiresLiveConfirmation: deps.environment === 'prd',
+    requiresLiveConfirmation: environment === 'prd',
     price: commandPrice,
   };
 }

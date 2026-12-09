@@ -1,3 +1,4 @@
+import { writeFromFresh, type FreshData } from '../../lib/staff-query';
 import { useEffect, useReducer, useRef } from 'react';
 import {
   publishSavedContent,
@@ -68,8 +69,9 @@ export function useContentPublication(
     if (requestId) void status();
   }, [requestId]);
 
-  /** Sends `input`, unless another request is still kept in this browser. */
-  async function send(input: RetainedPublication, runs?: RowRuns): Promise<boolean> {
+  /** Sends a request built from a fresh review, unless another request is still kept in this browser. */
+  async function send(request: FreshData<RetainedPublication>, runs?: RowRuns): Promise<boolean> {
+    const input = request.value;
     let retained: RetainedPublication | null;
     try {
       retained = restorePublication(base);
@@ -85,7 +87,7 @@ export function useContentPublication(
     sending.current = true;
     dispatch({ type: 'submitted', request: input, ...(runs ? { runs } : {}) });
     try {
-      const result = await submitPublication(base, input);
+      const result = await writeFromFresh(request, (fresh) => submitPublication(base, fresh));
       sending.current = false;
       settle(result, input);
       if (result.status === 'pending' && (result.stage ?? 'queued') === 'queued')

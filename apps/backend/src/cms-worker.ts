@@ -697,6 +697,18 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
         const { withEmDashRuntime } = await import('emdash/middleware');
         if (url.pathname.endsWith('/inventory-artwork'))
           return await withEmDashRuntime((runtime) => readInventoryArtwork(request, runtime));
+        async function readVariant(variantId: string, part: 'stock' | 'selling' | 'publication') {
+          try {
+            const commerce = bindings.COMMERCE_RUNTIME.getByName('store');
+            const target = new URL(`/api/internal/variants/${encodeURIComponent(variantId)}/${part}`, url);
+            const response = await commerce.fetchWithBindings(new Request(target, request), config);
+            if (response.ok) return { kind: 'ready' as const, value: await response.json() };
+            await response.body?.cancel();
+          } catch {
+            // A failed commerce read leaves the Staff screen open with that detail unavailable.
+          }
+          return { kind: 'unavailable' as const };
+        }
         return await withEmDashRuntime((runtime) =>
           readStaffWorkspace(request, {
             runtime,
@@ -709,6 +721,15 @@ export class CmsRuntime extends DurableObject<CmsBindings> {
             readPriceDrafts: () => readPriceDrafts(runtime, url.origin),
             readOrderSummary: () => readStaffOrderSummary(bindings, new Date()),
             readRecentlyShipped: (limit) => readStaffRecentlyShipped(bindings, limit),
+            readSellingDetail: (variantId) => readVariant(variantId, 'selling'),
+            readRecordCommerce: async (variantId) => {
+              const [stock, selling, publication] = await Promise.all([
+                readVariant(variantId, 'stock'),
+                readVariant(variantId, 'selling'),
+                readVariant(variantId, 'publication'),
+              ]);
+              return { stock, selling, publication };
+            },
           }),
         );
       } catch {

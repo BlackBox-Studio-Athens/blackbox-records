@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useDraftAutosave } from '../../lib/use-draft-autosave';
 import StaffBack from '../../lib/StaffBack';
-import { returnStaffTask, staffLink } from '../../lib/staff-navigation';
+import { onStaffLeave, openStaffPage, returnStaffTask, staffLink } from '../../lib/staff-navigation';
 import { Progress } from 'radix-ui';
 import {
   DISTRO_GROUP_VALUES,
@@ -347,7 +347,7 @@ export default function ItemSetupApp({ backendBaseUrl }: { backendBaseUrl: strin
   const unsaved = useRef(false);
   unsaved.current = mode === 'new' && !!title && savedData !== editorialJson;
   useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
+    const warn = (event: Event) => {
       if (unsaved.current) event.preventDefault();
     };
     const leave = (event: MouseEvent) => {
@@ -369,15 +369,15 @@ export default function ItemSetupApp({ backendBaseUrl }: { backendBaseUrl: strin
       void autosave.flush().then((saved) => {
         if (saved) {
           if (link.hasAttribute('data-staff-back')) returnStaffTask();
-          else location.assign(staffLink(link.href));
+          else openStaffPage(staffLink(link.href));
         }
         leaving.current = false;
       });
     };
-    window.addEventListener('beforeunload', warn);
+    const stopWarning = onStaffLeave(warn);
     document.addEventListener('click', leave, true);
     return () => {
-      window.removeEventListener('beforeunload', warn);
+      stopWarning();
       document.removeEventListener('click', leave, true);
     };
   }, [autosave.flush]);

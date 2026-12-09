@@ -9,3 +9,8 @@ const backendBaseUrl = getInternalStockApiBaseUrl();
 <StockOpsLayout pageTitle="Stock" pageDescription="Protected BlackBox stock operations workspace for label operators.">
   <StockOperationsApp backendBaseUrl={backendBaseUrl} client:load />
 </StockOpsLayout>
+
+<script>
+  import { startPageRead } from '../../components/page-read';
+  startPageRead(window.location);
+</script>

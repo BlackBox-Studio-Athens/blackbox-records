@@ -23,6 +23,7 @@ import { publicationRefusal, refusalActionLabel, type RefusalAction } from './pu
 import { publicationPreviewDestination, retainedRequest } from './review-phase';
 import { forgetPublication, readSellingRuns, runItemSteps, saveSellingRuns, type ItemRun } from './publication-run';
 import { itemRunDeps, useContentPublication } from './use-content-publication';
+import { freshData, freshOnly, fromFresh, screenData, writeFromFresh } from '../../lib/staff-query';
 
 const entryKey = (entry?: { collection: string; recordId: string }) =>
   entry ? `${entry.collection}/${entry.recordId}` : '';
@@ -63,6 +64,7 @@ export default function PublicationReviewFlow({
 }) {
   const [records, setRecords] = useState(initialRecords);
   const [review, setReview] = useState<PublicationReview | null>(null);
+  const reviewedAt = useRef(0);
   const commerce = itemPublicationCommerce(review, itemCommerce);
   const { phase, phaseRef, dispatch, send, polling } = useContentPublication(
     base,
@@ -114,6 +116,7 @@ export default function PublicationReviewFlow({
         records: direct ? selected : selected.map(({ collection, recordId }) => ({ collection, recordId })),
       });
       if (read !== sequence.current) return null;
+      reviewedAt.current = Date.now();
       setReview(next);
       setRecords(next.entries);
       const active = next.entries.some((entry) => entryKey(entry) === activeEntry)
@@ -206,8 +209,16 @@ export default function PublicationReviewFlow({
       lock.current = true;
       setBusy(true);
     }
+    // A kept request resends unchanged; a new one is built from a fresh review, never the one shown while it reads.
+    const reviewed = freshOnly(review && screenData(review, reviewedAt.current, busy));
+    const request = current
+      ? freshData(current)
+      : ownsLock
+        ? freshData({ id: crypto.randomUUID(), ...selection! }, reviewedAt.current)
+        : reviewed && fromFresh(reviewed, () => ({ id: crypto.randomUUID(), ...selection! }));
     try {
-      return await send(current ?? { id: crypto.randomUUID(), ...selection! });
+      if (!request) return false;
+      return await send(request);
     } finally {
       lock.current = false;
       setBusy(false);
@@ -236,7 +247,9 @@ export default function PublicationReviewFlow({
 
   // One Publish changes run: each step keeps its own identity, so Retry resumes only unfinished work.
   async function publishItem() {
-    if (!commerce || !reviewedSelection || lock.current) return;
+    // The item run starts only from a fresh review, never the one shown while it reads.
+    const reviewed = freshOnly(review && screenData(review, reviewedAt.current, busy));
+    if (!commerce || !reviewedSelection || !reviewed || lock.current) return;
     const previous = itemRun.current;
     const start: ItemRun =
       previous && previous.steps.some((state) => state.status !== 'done')
@@ -259,20 +272,22 @@ export default function PublicationReviewFlow({
       saveSellingRuns(base, stored, 'editor');
     };
     try {
-      const finished = await runItemSteps(
-        start,
-        itemRunDeps(base, () => mounted.current),
-        (run) => {
-          itemRun.current = run;
-          keep(run);
-          if (mounted.current) setSteps(run.steps);
-          // The editor refreshes as soon as the website shows the change, even if a later shop step fails.
-          const website = run.steps.find((state) => state.step === 'content' || state.step === 'item');
-          if (website?.status === 'done' && !websitePublished.current) {
-            websitePublished.current = true;
-            onPublishedRef.current?.(records);
-          }
-        },
+      const finished = await writeFromFresh(reviewed, () =>
+        runItemSteps(
+          start,
+          itemRunDeps(base, () => mounted.current),
+          (run) => {
+            itemRun.current = run;
+            keep(run);
+            if (mounted.current) setSteps(run.steps);
+            // The editor refreshes as soon as the website shows the change, even if a later shop step fails.
+            const website = run.steps.find((state) => state.step === 'content' || state.step === 'item');
+            if (website?.status === 'done' && !websitePublished.current) {
+              websitePublished.current = true;
+              onPublishedRef.current?.(records);
+            }
+          },
+        ),
       );
       keep(finished);
     } finally {

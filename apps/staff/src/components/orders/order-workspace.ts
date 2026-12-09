@@ -5,9 +5,17 @@ import {
   type InternalOrder,
   type OrderStatus,
 } from './internal-order-api';
+import { freshData, writeFromFresh, type FreshData, type ScreenData } from '../../lib/staff-query';
 
 type ReadState<T> = { data: T | null; readAt: string | null; loading: boolean; error: string | null };
 const emptyRead = <T>(): ReadState<T> => ({ data: null, readAt: null, loading: false, error: null });
+
+/** The open order as screen data: cached while its read runs, fresh once it finished. */
+export function orderScreenData(detail: ReadState<InternalOrder>): ScreenData<InternalOrder> | null {
+  if (!detail.data) return null;
+  const readAt = detail.readAt ? Date.parse(detail.readAt) : 0;
+  return detail.loading ? { kind: 'cached', value: detail.data, readAt } : freshData(detail.data, readAt);
+}
 
 export type OrderListFilters = {
   status: OrderStatus | '';
@@ -197,6 +205,7 @@ export function createOrderWorkspace(
     },
     /** Returns an error message, or null once the changed order is shown. */
     async setDispatch(
+      order: FreshData<InternalOrder>,
       shipped: boolean,
       sendShippingEmail = true,
       carrier: DispatchCarrierFacts = {},
@@ -204,12 +213,15 @@ export function createOrderWorkspace(
       const session = state.session;
       if (state.denied || !session || !api.setDispatch) return 'Reload this order and try again.';
       try {
-        const data = await api.setDispatch(session, {
-          shipped,
-          expectedShipped: !shipped,
-          sendShippingEmail,
-          ...(shipped ? carrier : {}),
-        });
+        const write = api.setDispatch;
+        const data = await writeFromFresh(order, () =>
+          write(session, {
+            shipped,
+            expectedShipped: !shipped,
+            sendShippingEmail,
+            ...(shipped ? carrier : {}),
+          }),
+        );
         detailRequest++;
         if (state.session === session)
           publish({ detail: { data, readAt: new Date().toISOString(), loading: false, error: null } });

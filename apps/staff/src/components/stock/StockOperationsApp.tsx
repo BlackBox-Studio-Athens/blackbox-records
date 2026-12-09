@@ -17,6 +17,8 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'rea
 import StaffBack from '../../lib/StaffBack';
 import {
   followStaffHistory,
+  onStaffLeave,
+  openStaffPage,
   rememberStaffPosition,
   restoreStaffPosition,
   returnStaffTask,
@@ -41,7 +43,17 @@ import {
   type SetStockPreorderBody,
   type SetZeroStockStateBody,
 } from '../../lib/backend/internal-stock-api';
-import { readStaffQuery, useStaffRead } from '../../lib/staff-query';
+import {
+  cachedData,
+  cachedStaffQuery,
+  freshData,
+  freshOnly,
+  readStaffQuery,
+  staffQueries,
+  useStaffRead,
+  writeFromFresh,
+  type ScreenData,
+} from '../../lib/staff-query';
 import { cn } from '../ui/utils';
 import FormatFilter, { formatLabel } from './FormatFilter';
 import { inventoryName, isLowStock, isSoldOutOnWebsite, LOW_STOCK_NOTICE_THRESHOLD } from './inventory-row';
@@ -115,7 +127,10 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
   const inventoryRef = useRef<HTMLElement>(null);
   const [variants, setVariants] = useState<InventoryRow[]>([]);
   const [selectedVariantId, setSelectedVariantId] = useState('');
-  const [stockDetail, setStockDetail] = useState<InternalStockDetail | null>(null);
+  // The selected item's stock: cached while its read runs, fresh once it finished. Stock writes take only fresh.
+  const [stockRead, setStockRead] = useState<ScreenData<InternalStockDetail> | null>(null);
+  const stockDetail = stockRead?.value ?? null;
+  const hasFreshStock = stockRead?.kind === 'fresh';
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSearchPending, setIsSearchPending] = useState(true);
@@ -144,13 +159,13 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
   const [countNotes, setCountNotes] = useState('');
   const [expectedRevision, setExpectedRevision] = useState<number | null>(null);
   const [countNeedsReassessment, setCountNeedsReassessment] = useState(false);
-  const [hasFreshStock, setHasFreshStock] = useState(false);
   const countVariantRef = useRef('');
   const activeStockLoadRequestRef = useRef(0);
 
   const api = createInternalStockApi({ backendBaseUrl });
   const selectedStockDetail = canSubmitStockMutation(selectedVariantId, stockDetail) ? stockDetail : null;
   const canMutateSelectedStock = !!selectedStockDetail && hasFreshStock && !isLoading && !otherPending;
+  const selectedRead = selectedStockDetail ? freshOnly(stockRead) : null;
   const preorderOpen = selectedStockDetail?.stock.preorder?.open ?? false;
   // Copies added during a pre-order have not arrived, so the untouched default becomes Pre-order copies.
   useEffect(() => {
@@ -182,15 +197,27 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
     setSearchError(null);
     setIsSearchPending(true);
     setSearchMessage('Searching items.');
+    const key = inventoryQueryKey(backendBaseUrl, nextQuery, area, format, pageCursor);
+    // A page seen before shows its last rows at once while it reads again; the status line says it is searching.
+    const cached = cachedStaffQuery<Awaited<ReturnType<typeof api.readInventory>>>(key);
+    if (cached) {
+      setVariants(cached.value.items);
+      setNextCursor(cached.value.nextCursor);
+      setArtwork(staffQueries.getQueryData<Record<string, string>>(['inventory-artwork', ...key]) ?? {});
+    }
 
     try {
-      const page = await readStaffQuery(['inventory-page', backendBaseUrl, nextQuery, area, format, pageCursor], () =>
-        api.readInventory({
-          q: nextQuery,
-          area,
-          format: format || undefined,
-          cursor: pageCursor || undefined,
-        }),
+      // A read the route change started moments ago is this read.
+      const page = await readStaffQuery(
+        key,
+        () =>
+          api.readInventory({
+            q: nextQuery,
+            area,
+            format: format || undefined,
+            cursor: pageCursor || undefined,
+          }),
+        prefetchedWithinMs,
       );
       const results = page.items;
       if (requestId !== searchRequest.current) return;
@@ -221,17 +248,14 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
               ),
             )}`,
           );
-          if (requestId === searchRequest.current)
-            setArtwork(
-              Object.fromEntries(
-                result.items.map((item) => [
-                  item.variantId,
-                  item.image
-                    ? staffThumbnailUrl(item.image, new URL(backendBaseUrl || window.location.origin).origin)
-                    : '',
-                ]),
-              ),
-            );
+          const shown = Object.fromEntries(
+            result.items.map((item) => [
+              item.variantId,
+              item.image ? staffThumbnailUrl(item.image, new URL(backendBaseUrl || window.location.origin).origin) : '',
+            ]),
+          );
+          staffQueries.setQueryData(['inventory-artwork', ...key], shown);
+          if (requestId === searchRequest.current) setArtwork(shown);
         })
         .catch(() => {
           if (requestId === searchRequest.current) setArtwork({});
@@ -260,7 +284,11 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
 
     setSelectedVariantId(variantId);
     if (intent === 'variant') setInventoryOpen(false);
-    setHasFreshStock(false);
+    // A stock seen before shows at once as cached; the shown one stays cached until the new read finishes.
+    setStockRead(
+      (read) =>
+        cachedStaffQuery<InternalStockDetail>(stockQueryKey(backendBaseUrl, variantId)) ?? (read && cachedData(read)),
+    );
     embedded?.onStockRead?.(null);
     setErrorMessage(null);
     setIsLoading(true);
@@ -271,7 +299,7 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
     if (stockDetail?.variantId !== variantId) setHistory([]);
 
     try {
-      const detail = await api.readStock(variantId);
+      const detail = await readStaffQuery(stockQueryKey(backendBaseUrl, variantId), () => api.readStock(variantId));
 
       if (activeStockLoadRequestRef.current !== requestId) {
         return;
@@ -298,7 +326,6 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
       }
       if (countVariantRef.current === variantId && expectedRevision !== detail.stock.revision)
         setCountNeedsReassessment(true);
-      setStockDetail(detail);
       embedded?.onStockRead?.(detail);
       setVariants((rows) =>
         rows.map((row) =>
@@ -307,7 +334,7 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
             : row,
         ),
       );
-      setHasFreshStock(true);
+      setStockRead(freshData(detail));
       if (countVariantRef.current !== variantId) {
         countVariantRef.current = variantId;
         setCountedQuantity(String(detail.stock.quantity + detail.owedQuantity));
@@ -456,7 +483,7 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
     return () => embedded.onLeaveGuard(null);
   }, [embedded?.onLeaveGuard]);
   useEffect(() => {
-    const beforeUnload = (event: BeforeUnloadEvent) => {
+    const beforeUnload = (event: Event) => {
       if (navigation.current.unfinished) event.preventDefault();
     };
     const leave = (event: MouseEvent) => {
@@ -476,7 +503,7 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
       event.preventDefault();
       navigation.current.protectInput(() => {
         if (link.hasAttribute('data-staff-back')) returnStaffTask();
-        else window.location.assign(staffLink(link.href));
+        else openStaffPage(staffLink(link.href));
       });
     };
     const back = () => {
@@ -496,7 +523,7 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
         restoreStaffPosition(inventoryRef.current);
       }
     };
-    window.addEventListener('beforeunload', beforeUnload);
+    const stopWarning = onStaffLeave(beforeUnload);
     window.document.addEventListener('click', leave, true);
     const stopHistory = embedded
       ? () => {}
@@ -512,7 +539,7 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
           });
         });
     return () => {
-      window.removeEventListener('beforeunload', beforeUnload);
+      stopWarning();
       window.document.removeEventListener('click', leave, true);
       stopHistory();
     };
@@ -588,7 +615,8 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
   async function handleStockChange(event: { preventDefault(): void }) {
     event.preventDefault();
 
-    if (!canMutateSelectedStock || isSubmitting || changeUnconfirmed || !hasChange) {
+    const fresh = selectedRead;
+    if (!fresh || !canMutateSelectedStock || isSubmitting || changeUnconfirmed || !hasChange) {
       return;
     }
 
@@ -613,14 +641,16 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
         pendingChangeKey,
         JSON.stringify({ delta, idempotencyKey, notes, reason: changeReason, variantId }),
       );
-      await api.recordStockChange(
-        variantId,
-        {
-          delta,
-          notes,
-          reason: changeReason,
-        },
-        idempotencyKey,
+      await writeFromFresh(fresh, (detail) =>
+        api.recordStockChange(
+          detail.variantId,
+          {
+            delta,
+            notes,
+            reason: changeReason,
+          },
+          idempotencyKey,
+        ),
       );
       sessionStorage.removeItem(pendingChangeKey);
       setChangeDelta('');
@@ -641,7 +671,8 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
   async function handleStockCount(event: { preventDefault(): void }) {
     event.preventDefault();
 
-    if (!canMutateSelectedStock || !hasFreshStock || isSubmitting || isLoading || countNeedsReassessment) {
+    const fresh = selectedRead;
+    if (!fresh || !canMutateSelectedStock || isSubmitting || isLoading || countNeedsReassessment) {
       return;
     }
 
@@ -667,15 +698,17 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
         JSON.stringify({ variantId, expectedRevision, countedQuantity, onlineQuantity, notes, idempotencyKey }),
       );
       setCountUnconfirmed(true);
-      const counted = await api.recordStockCount(
-        variantId,
-        {
-          expectedRevision,
-          countedQuantity: Number(countedQuantity),
-          notes,
-          onlineQuantity: Number(onlineQuantity),
-        },
-        idempotencyKey,
+      const counted = await writeFromFresh(fresh, (detail) =>
+        api.recordStockCount(
+          detail.variantId,
+          {
+            expectedRevision,
+            countedQuantity: Number(countedQuantity),
+            notes,
+            onlineQuantity: Number(onlineQuantity),
+          },
+          idempotencyKey,
+        ),
       );
       sessionStorage.removeItem(pendingCountKey);
       setCountUnconfirmed(false);
@@ -706,19 +739,21 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
   }
 
   async function handleZeroStockStateChange(zeroStockState: ZeroStockState, expectedMonth: string) {
-    const detail = selectedStockDetail;
-    if (!detail || !canMutateSelectedStock || isSubmitting) return;
+    const fresh = selectedRead;
+    if (!fresh || !canMutateSelectedStock || isSubmitting) return;
 
     const variantId = selectedVariantId;
     setSubmittingIntent('zeroStockState');
     setErrorMessage(null);
     setStatusMessage('Saving what shoppers see when sold out.');
     try {
-      const result = await saveZeroStockState(
-        api,
-        variantId,
-        { expectedRevision: detail.stock.revision, zeroStockState, expectedMonth: expectedMonth || null },
-        () => loadVariant(variantId, false, 'refresh'),
+      const result = await writeFromFresh(fresh, (detail) =>
+        saveZeroStockState(
+          api,
+          detail.variantId,
+          { expectedRevision: detail.stock.revision, zeroStockState, expectedMonth: expectedMonth || null },
+          () => loadVariant(variantId, false, 'refresh'),
+        ),
       );
       setStatusMessage(result.statusMessage);
       if (result.errorMessage) setErrorMessage(result.errorMessage);
@@ -727,18 +762,20 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
     }
   }
   async function handleShowLowStockChange(showLowStock: boolean) {
-    const detail = selectedStockDetail;
-    if (!detail || !canMutateSelectedStock || isSubmitting) return;
+    const fresh = selectedRead;
+    if (!fresh || !canMutateSelectedStock || isSubmitting) return;
 
     const variantId = selectedVariantId;
     setSubmittingIntent('lowStockNotice');
     setErrorMessage(null);
     setStatusMessage('Saving copies-left notice.');
     try {
-      await api.setShowLowStock(variantId, {
-        expectedRevision: detail.stock.revision,
-        showLowStock,
-      });
+      await writeFromFresh(fresh, (detail) =>
+        api.setShowLowStock(detail.variantId, {
+          expectedRevision: detail.stock.revision,
+          showLowStock,
+        }),
+      );
       await loadVariant(variantId, false, 'refresh');
       setStatusMessage('Copies-left notice saved.');
     } catch (error) {
@@ -755,18 +792,17 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
   }
 
   async function handlePreorderChange(shipEstimate: SetStockPreorderBody['shipEstimate']) {
-    const detail = selectedStockDetail;
-    if (!detail || !canMutateSelectedStock || isSubmitting) return;
+    const fresh = selectedRead;
+    if (!fresh || !canMutateSelectedStock || isSubmitting) return;
     const variantId = selectedVariantId;
     setSubmittingIntent('preorder');
     setErrorMessage(null);
     setStatusMessage('Saving pre-order.');
     try {
-      const result = await saveStockPreorder(
-        api,
-        variantId,
-        { expectedRevision: detail.stock.revision, shipEstimate },
-        () => loadVariant(variantId, false, 'refresh'),
+      const result = await writeFromFresh(fresh, (detail) =>
+        saveStockPreorder(api, detail.variantId, { expectedRevision: detail.stock.revision, shipEstimate }, () =>
+          loadVariant(variantId, false, 'refresh'),
+        ),
       );
       setStatusMessage(result.statusMessage);
       if (result.errorMessage) setErrorMessage(result.errorMessage);
@@ -777,15 +813,17 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
 
   // Ending a pre-order records the copies we have first, then ends it with the revision the count returned.
   async function handleArrival(have: number) {
-    const detail = selectedStockDetail;
-    if (!detail || !canMutateSelectedStock || isSubmitting) return;
+    const fresh = selectedRead;
+    if (!fresh || !canMutateSelectedStock || isSubmitting) return;
     const variantId = selectedVariantId;
-    const soldNotSent = detail.owedQuantity;
+    const soldNotSent = fresh.value.owedQuantity;
     setSubmittingIntent('preorder');
     setErrorMessage(null);
     setStatusMessage(have === 0 ? 'Stopping the pre-order.' : 'Saving the copies we have.');
     try {
-      const result = await recordCopiesArrived(api, variantId, detail.stock.revision, have, soldNotSent);
+      const result = await writeFromFresh(fresh, (detail) =>
+        recordCopiesArrived(api, detail.variantId, detail.stock.revision, have, soldNotSent),
+      );
       // Refresh first: loading the item resets the status line.
       await loadVariant(variantId, false, 'refresh');
       setStatusMessage(result.statusMessage);
@@ -1121,7 +1159,7 @@ export default function StockOperationsApp({ backendBaseUrl, embedded }: StockOp
                         event.preventDefault();
                         const href = event.currentTarget.href;
                         protectInput(() => {
-                          window.location.href = staffLink(href);
+                          openStaffPage(staffLink(href));
                         });
                       }}
                     >
@@ -1631,6 +1669,32 @@ export function readStockLoadingLabel(intent: StockLoadingIntent) {
   if (intent === 'search') return 'Searching items';
   if (intent === 'variant') return 'Loading selected stock';
   return 'Loading stock workspace';
+}
+
+const prefetchedWithinMs = 2_000;
+const inventoryQueryKey = (base: string, q: string, area: string, format: string, cursor: string) =>
+  ['inventory-page', base, q, area, format, cursor] as const;
+const stockQueryKey = (base: string, variantId: string) => ['stock-detail', base, variantId] as const;
+
+/** Stock's one read, its inventory page, started by the Staff router with the route change. */
+export function prefetchStock(base: string, params: URLSearchParams) {
+  const [q, area, format, cursor] = [
+    params.get('q') ?? '',
+    params.get('area') ?? 'all',
+    params.get('format') ?? '',
+    params.get('cursor') ?? '',
+  ];
+  readStaffQuery(
+    inventoryQueryKey(base, q, area, format, cursor),
+    () =>
+      createInternalStockApi({ backendBaseUrl: base }).readInventory({
+        q,
+        area,
+        format: format || undefined,
+        cursor: cursor || undefined,
+      }),
+    prefetchedWithinMs,
+  ).catch(() => {});
 }
 
 export function canSubmitStockMutation(

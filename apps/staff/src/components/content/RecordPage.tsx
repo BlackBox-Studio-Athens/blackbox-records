@@ -1,6 +1,6 @@
 // Loaded on demand: the release and distro record page. Sections column on the left; Website (with the last
 // publication), Price and Stock on the right; one More menu; Preview and Edit price open as side sheets.
-import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { Check, Copy, Ellipsis, Eye, History, Pencil, RefreshCw, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
 import './record-page.css';
 import { Button } from '../ui/button';
@@ -28,11 +28,15 @@ import {
 } from '../../lib/item-commerce';
 import { usePublicationPolling } from '../publication/PublicationStatus';
 import type { ContentValidation } from '../publication/content-validation';
-import ItemPriceEditor from '../stock/ItemPriceEditor';
 import { itemPublicationState, type ItemPublicationStatus } from '../stock/ItemPublication';
 import { distroCards, releaseCards } from './collection-cards';
+import { takeRecordRead } from './record-reads';
+
+// The price editor loads when its sheet opens, not with the record page.
+const ItemPriceEditor = lazy(() => import('../stock/ItemPriceEditor'));
 import { cardState, RecordSection, type RecordSections } from './EditorCards';
 import type { EditorDialog, EditorPhase } from './editor-state';
+import { freshData, type FreshData } from '../../lib/staff-query';
 import {
   changedSections,
   entryPublication,
@@ -95,7 +99,8 @@ function useRecordCommerce({
         kind: 'ready';
         selling: Selling | null;
         draft: DraftLookup;
-        readiness: CatalogSellingDetail | null;
+        /** The selling read; the price editor writes only from a fresh one. */
+        readiness: FreshData<CatalogSellingDetail> | null;
         stock: InternalStockDetail | null;
       }
   >({ kind: 'loading' });
@@ -106,9 +111,9 @@ function useRecordCommerce({
   const collection = item.collection === 'distro' ? 'distro' : 'releases';
 
   const checkShop = useCallback(
-    async (variantId: string) => {
+    async (variantId: string, opened?: unknown) => {
       try {
-        const detail = await api.readPublication(variantId);
+        const detail = opened === undefined ? await api.readPublication(variantId) : await api.parsePublication(opened);
         setPublication(detail);
         setShop(itemPublicationState(detail));
       } catch (error) {
@@ -127,23 +132,48 @@ function useRecordCommerce({
     const request = ++sequence.current;
     setRead({ kind: 'loading' });
     try {
-      const { editorialRequest } = await import('../../lib/backend/editorial-api');
-      const page = await editorialRequest<{ items: EditorialRecord[] }>(
-        base,
-        `blackbox/workspace?${new URLSearchParams({ collection, id: item.id })}`,
-      );
+      // The record page's first summary and selling state come from its opening read; a refresh reads again.
+      const opened = takeRecordRead(base, collection, item.id, 'commerce', 'record-page');
+      const page =
+        (await takeRecordRead(base, collection, item.id, 'summary', 'record-page')) ??
+        (await (
+          await import('../../lib/backend/editorial-api')
+        ).editorialRequest<{ items: EditorialRecord[] }>(
+          base,
+          `blackbox/workspace?${new URLSearchParams({ collection, id: item.id })}`,
+        ));
       const fresh = page.items.find((record) => record.id === item.id);
       if (!fresh) throw new Error('Item is unavailable.');
       if (request !== sequence.current) return;
       onSummary(fresh);
       setPriceDraft(fresh.priceDraft ?? null);
       const selling = fresh.selling ?? null;
-      const [readiness, stock] = selling
-        ? await Promise.all([api.readSelling(selling.variantId), api.readStock(selling.variantId).catch(() => null)])
-        : [null, null];
+      const commerce = opened && (await opened);
+      const combined = selling && commerce?.variantId === selling.variantId ? commerce : null;
+      // Unavailable parts keep their existing states: no selling fails the read, no stock shows none.
+      if (combined && combined.selling.kind !== 'ready') throw new Error('Selling is unavailable.');
+      const [readiness, stock] = combined
+        ? [
+            combined.selling.kind === 'ready' ? (combined.selling.value as CatalogSellingDetail) : null,
+            combined.stock.kind === 'ready' ? (combined.stock.value as InternalStockDetail) : null,
+          ]
+        : selling
+          ? await Promise.all([api.readSelling(selling.variantId), api.readStock(selling.variantId).catch(() => null)])
+          : [null, null];
       if (request !== sequence.current) return;
-      setRead({ kind: 'ready', selling, draft: draftLookup(fresh), readiness, stock });
-      if (selling) void checkShop(selling.variantId);
+      setRead({
+        kind: 'ready',
+        selling,
+        draft: draftLookup(fresh),
+        readiness: readiness && freshData(readiness),
+        stock,
+      });
+      // An unavailable shop state reads again on its own, which tells "never sent to the shop" (409) apart.
+      if (selling)
+        void checkShop(
+          selling.variantId,
+          combined?.publication.kind === 'ready' ? combined.publication.value : undefined,
+        );
     } catch {
       if (request === sequence.current) setRead({ kind: 'failed' });
     }
@@ -161,7 +191,7 @@ function useRecordCommerce({
 
   const ready = read.kind === 'ready' ? read : null;
   const selling = ready?.selling ?? null;
-  const readiness = ready?.readiness ?? null;
+  const readiness = ready?.readiness?.value ?? null;
   const livePrice = readiness?.state === 'ready' ? readiness.detail.price : null;
   const availability = selling?.catalogAvailability;
   const shopStatus: ShopStatus =
@@ -271,8 +301,12 @@ export default function RecordPage(props: RecordPageProps) {
     onLeaveGuard(() => priceGuard.current?.() ?? true);
     return () => onLeaveGuard(null);
   }, [onLeaveGuard]);
-  // The release fields resolve the artist's name for the title line and report it here.
-  const [artist, setArtist] = useState('');
+  // The record read names the artist for the title line at first paint; a newly picked artist replaces it.
+  const [artist, setArtist] = useState(item.artistTitle ?? '');
+  useEffect(() => {
+    // A fresh record read, such as after a discard, names the artist again; a save's result carries no name.
+    if (item.artistTitle !== undefined) setArtist(item.artistTitle ?? '');
+  }, [item.artistTitle]);
 
   const cards = collection === 'releases' ? releaseCards : distroCards;
   const changedIds = props.changedFields ? changedSections(collection, props.changedFields) : [];
@@ -875,16 +909,18 @@ function PriceSheetBody({
   return (
     <>
       <div className="rec-sheet-body">
-        <ItemPriceEditor
-          variantId={read.selling.variantId}
-          backendBaseUrl={base}
-          readiness={read.readiness}
-          target={{ collection, recordId: item.id }}
-          stored={read.draft}
-          onRefresh={commerce.reload}
-          onDraftChange={commerce.setPriceDraft}
-          onLeaveGuard={registerPrice}
-        />
+        <Suspense fallback={null}>
+          <ItemPriceEditor
+            variantId={read.selling.variantId}
+            backendBaseUrl={base}
+            readiness={read.readiness}
+            target={{ collection, recordId: item.id }}
+            stored={read.draft}
+            onRefresh={commerce.reload}
+            onDraftChange={commerce.setPriceDraft}
+            onLeaveGuard={registerPrice}
+          />
+        </Suspense>
         {waiting && (
           <p role="status" className="rec-muted">
             The price draft is still saving. Check and publish again in a moment.

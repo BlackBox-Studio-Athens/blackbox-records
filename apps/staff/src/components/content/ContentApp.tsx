@@ -14,6 +14,8 @@ import {
   returnStaffTask,
   replaceStaffTask,
   announceStaffEntry,
+  onStaffLeave,
+  openStaffPage,
 } from '../../lib/staff-navigation';
 import StaffBack from '../../lib/StaffBack';
 import { Button } from '../ui/button';
@@ -22,10 +24,13 @@ import { ArrowLeft, Eye, EyeOff, Plus, RefreshCw, Search } from 'lucide-react';
 import WebsitePages from './WebsitePages';
 import { useDraftAutosave } from '../../lib/use-draft-autosave';
 import type { ItemCommerce } from '../../lib/item-commerce';
-import { readStaffQuery, useStaffRead } from '../../lib/staff-query';
+import { freshOnly, readStaffQuery, screenData, useStaffRead, writeFromFresh } from '../../lib/staff-query';
 import { noDialog, viewOf, type EditorDialog, type EditorPhase, type WorkspaceView } from './editor-state';
 import { headingFocus } from './heading-focus';
 import type { RecordCollection } from './record-state';
+import { openRecord, takeRecordRead } from './record-reads';
+/** The Staff router starts a record's one read on the route change. */
+export { prefetchRecord } from './record-reads';
 import type { BandcampWait } from './BandcampField';
 import type { RecordSections } from './EditorCards';
 
@@ -69,6 +74,7 @@ import type {
   Read,
   StaffListItem,
   StaffListQuery,
+  StaffRecordRead,
 } from '../../lib/backend/editorial-api';
 import { defaultListSort, isListCollection, listReadOf, shownPage, staleLaterPage, type ListRead } from './list-model';
 import type { ListCriteria } from './list-controls';
@@ -135,11 +141,9 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
     setUploading((uploadPending.current = uploadGroups.current > 0));
   }, []);
   useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
+    return onStaffLeave((event) => {
       if (uploadPending.current || publicationRequest.current || bandcampPendingRef.current) event.preventDefault();
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
+    });
   }, []);
   function canLeaveEditor() {
     if (publicationRequest.current) return false;
@@ -281,12 +285,16 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
   }, []);
   const [pendingNew, setPendingNew] = useState<ContentData | null>(null);
   const [publications, setPublications] = useState<ContentPublication[]>([]);
+  const publicationsRead = useRef(false);
   const [publicationMessage, setPublicationMessage] = useState('');
   const [publicationStatusError, setPublicationStatusError] = useState('');
   const refreshedPublication = useRef('');
   const pendingKey = `blackbox-content-create:${base}`;
   const [entryChanges, setEntryChanges] = useState<Read<EntryChanges<RecordCollection>> | null>(null);
   const recordOpen = !!document && recordCollections.includes(collection);
+  // The open record as screen data: cached while it reads again; Discard writes only from the fresh read.
+  const documentReadAt = useRef(0);
+  const documentRead = document && screenData(document, documentReadAt.current, busy);
 
   function openPublicationSurface() {
     requestPublicationHistory({
@@ -319,9 +327,12 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
     if (!document?.item.id) return;
     let active = true;
     const id = document.item.id;
-    void editorialRequest<EditorialList<EditorialRecord>>(
-      base,
-      `blackbox/workspace?collection=${collection}&id=${encodeURIComponent(id)}`,
+    void (
+      takeRecordRead(base, collection, id, 'summary', 'editor') ??
+      editorialRequest<EditorialList<EditorialRecord>>(
+        base,
+        `blackbox/workspace?collection=${collection}&id=${encodeURIComponent(id)}`,
+      )
     )
       .then((page) => {
         const item = page.items[0];
@@ -350,20 +361,36 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
 
   // Per-section Changed comes from the saved entry compared with the accepted website version.
   const changesId = recordOpen ? document?.item.id : '';
+  // The first known publication state arrives with the opening reads; only a later change is a new accepted version.
+  const [acceptedVersion, setAcceptedVersion] = useState(0);
+  const knownPublication = useRef<{ id: string; state: unknown }>({ id: '', state: undefined });
+  useEffect(() => {
+    const id = document?.item.id ?? '';
+    const state = document?.item.publicationState;
+    const known = knownPublication.current;
+    knownPublication.current = { id, state };
+    if (known.id === id && known.state !== undefined && state !== undefined && known.state !== state)
+      setAcceptedVersion((version) => version + 1);
+  }, [document?.item.id, document?.item.publicationState]);
   useEffect(() => setEntryChanges(null), [changesId]);
   useEffect(() => {
     if (!changesId) return;
     const controller = new AbortController();
-    void loadEditorialApi()
-      .then(({ readStaffEntryChanges }) =>
+    void (
+      takeRecordRead(base, collection, changesId, 'changes', 'editor') ??
+      loadEditorialApi().then(({ readStaffEntryChanges }) =>
         readStaffEntryChanges(base, collection as RecordCollection, changesId, controller.signal),
       )
-      .then((read) => setEntryChanges(read))
+    )
+      .then((read) => {
+        if (!controller.signal.aborted) setEntryChanges(read);
+      })
       .catch(() => {
         if (!controller.signal.aborted) setEntryChanges(null);
       });
     return () => controller.abort();
-  }, [base, collection, changesId, document?._rev, document?.item.publicationState, comparisonRetry]);
+    // A finished publication changes the accepted version; reading the summary at opening does not.
+  }, [base, collection, changesId, document?._rev, acceptedVersion, comparisonRetry]);
 
   useEffect(() => {
     announceStaffEntry(document && recordOpen ? title : null);
@@ -396,7 +423,32 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
     return false;
   }
 
+  /** The record read's latest website attempt for this record, shown as the publication list would show it. */
+  function showPublicationSummary(
+    read: StaffRecordRead['publicationSummary'],
+    id: string,
+    section: string,
+    title: string,
+  ) {
+    // The full publication list, once read, already covers this record.
+    if (publicationsRead.current) return;
+    if (read.kind === 'unavailable') {
+      setPublicationStatusError('Publication status is unavailable. Check again before assuming a change is live.');
+      return;
+    }
+    const attempt = read.value;
+    const items: ContentPublication[] = attempt
+      ? [{ ...attempt, entries: [{ collection: section, recordId: id, title }] }]
+      : [];
+    setPublications(items);
+    setPublicationStatusError('');
+    setPublicationMessage(items.length ? '' : 'No publication requests yet.');
+    // The record read is the fresh record, so this attempt needs no reload of it.
+    if (attempt) refreshedPublication.current = attempt.id;
+  }
+
   async function publicationStatus() {
+    publicationsRead.current = true;
     try {
       const result = await (await import('../../lib/backend/content-publication-api')).readContentPublications(base);
       setPublications(result.items);
@@ -556,7 +608,9 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
     staffEntry();
     setPageCursors(staffPages(pageCursor.current));
     browseKey.current = JSON.stringify([listParams.get('q') ?? '', initial.area, initial.format, initial.sort]);
-    void publicationStatus();
+    // A record opened directly takes its publication state from the record read (see loadEditor).
+    const openedRecord = listParams.has('id') && recordCollections.includes(listParams.get('collection') ?? '');
+    if (!openedRecord) void publicationStatus();
     let pending: string | null = null;
     try {
       pending = sessionStorage.getItem(pendingKey);
@@ -611,14 +665,15 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
       if (section && Object.hasOwn(contentSections, section)) {
         const contentSection = section as ContentSection;
         setCollection(contentSection);
-        const listed = list(contentSection);
+        // A record page shows no list, so a record opened directly reads only the record.
+        const listed = id && recordCollections.includes(contentSection) ? null : list(contentSection);
         if (['artists', 'news', 'shows'].includes(contentSection) && selected.get('new') === '1' && !id) {
           void create(contentSection);
           return;
         }
         if (id) void loadEditor(id, contentSection);
         else if (!mediaView)
-          void listed.then((page) => {
+          void listed?.then((page) => {
             openSingletonFromPage(contentSection, page);
           });
       } else void list();
@@ -626,11 +681,7 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
   }, []);
   useEffect(() => {
     if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
+    return onStaffLeave((event) => event.preventDefault());
   }, [dirty]);
 
   function requestDiscard(trigger: HTMLElement | null = window.document.activeElement as HTMLElement | null) {
@@ -686,8 +737,10 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
       setDialog(noDialog);
       return;
     }
-    const current = document;
+    const fresh = freshOnly(documentRead);
+    const current = fresh?.value;
     if (
+      !fresh ||
       !current?.item.id ||
       dirty ||
       busy ||
@@ -702,11 +755,13 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
     setBusy(true);
     setMessage('');
     try {
-      await editorialRequest(
-        base,
-        `content/${collection}/${encodeURIComponent(current.item.id)}/discard-draft`,
-        { _rev: current._rev },
-        'POST',
+      await writeFromFresh(fresh, (saved) =>
+        editorialRequest(
+          base,
+          `content/${collection}/${encodeURIComponent(saved.item.id)}/discard-draft`,
+          { _rev: saved._rev },
+          'POST',
+        ),
       );
       const loaded = await editorialRequest<Document>(
         base,
@@ -756,9 +811,16 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
     setBusy(true);
     setMessage('');
     try {
-      const loaded = await editorialRequest<Document>(base, `content/${section}/${encodeURIComponent(id)}`);
+      // A record page starts its summary and saved-changes reads with the record, not after it.
+      const loaded = recordCollections.includes(section)
+        ? await openRecord(base, section as RecordCollection, id)
+        : await editorialRequest<Document>(base, `content/${section}/${encodeURIComponent(id)}`);
       const typed = await typedValues(section, loaded.item.data);
       if (sequence !== editorSequence.current) return false;
+      documentReadAt.current = Date.now();
+      void takeRecordRead(base, section, id, 'publication', 'editor')?.then((read) =>
+        showPublicationSummary(read, id, section, String(loaded.item.data.title ?? loaded.item.slug)),
+      );
       setDocument({
         ...loaded,
         item: {
@@ -947,7 +1009,7 @@ export default function ContentApp({ backendBaseUrl: base }: { backendBaseUrl: s
       void autosave.flush().then((saved) => {
         if (saved) {
           if (link.hasAttribute('data-staff-back')) returnStaffTask();
-          else location.assign(staffLink(link.href));
+          else openStaffPage(staffLink(link.href));
         } else setDialog({ kind: 'discard-unsaved' });
         leaving.current = false;
       });

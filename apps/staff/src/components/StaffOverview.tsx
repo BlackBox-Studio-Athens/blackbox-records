@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { Check, RecentlyDoneItem } from '../lib/backend/editorial-api';
 import { createInternalAnalyticsApi, type StaffStatsReport } from '../lib/backend/internal-analytics-api';
-import { writeStaffLocation } from '../lib/staff-navigation';
+import { onStaffPop, writeStaffLocation } from '../lib/staff-navigation';
 import { readStaffQuery, useStaffRead } from '../lib/staff-query';
 import { useStaffTodo, watchStaffPublicationCheck, type StaffPublicationCheckStatus } from '../lib/staff-todo-query';
 import { Button } from './ui/button';
@@ -118,10 +118,10 @@ export default function StaffOverview({ base }: { base: string }) {
   useEffect(() => {
     const follow = () => setRange(parseOverviewRange(window.location.search));
     follow();
-    window.addEventListener('popstate', follow);
+    const stopFollowing = onStaffPop(follow);
     const watchers = stopChecks.current;
     return () => {
-      window.removeEventListener('popstate', follow);
+      stopFollowing();
       for (const stop of watchers.values()) stop();
     };
   }, []);

@@ -125,6 +125,7 @@
       "cache:policy:hosted-audit",
       "brand-font:check",
       "performance:runtime",
+      "performance:staff",
       "performance:bundles",
       "generate:api",
       "assets:check",

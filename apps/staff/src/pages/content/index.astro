@@ -7,3 +7,8 @@ import { getInternalStockApiBaseUrl } from '../../lib/backend/internal-stock-api
 <StockOpsLayout pageTitle="Staff workspace" pageDescription="Edit label pages and save drafts.">
   <ContentApp backendBaseUrl={getInternalStockApiBaseUrl()} client:load />
 </StockOpsLayout>
+
+<script>
+  import { startPageRead } from '../../components/page-read';
+  startPageRead(window.location);
+</script>

@@ -16,6 +16,7 @@ import { Spinner } from '../ui/spinner';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription, SheetTrigger } from '../ui/sheet';
 import { acquireLenisModalLock, scrollWithLenis } from '../../lib/lenis-scroll';
 import { MediaDetailSheet, MediaImage } from './media-details';
+import { openedCoverMedia } from './record-reads';
 import {
   editorialRequest,
   uploadArtwork,
@@ -502,10 +503,26 @@ export function ContentImagePicker({
     let active = true;
     setItem(null);
     setFailed(false);
+    const lookup = () =>
+      editorialRequest<{ item: EditorialMedia }>(base, `media/${encodeURIComponent(value)}`).then(
+        (result) => result.item,
+      );
+    // The record's opening read carries its cover; unavailable there shows the existing load failure.
+    const opened = value ? openedCoverMedia(base, value) : undefined;
     if (value)
-      void editorialRequest<{ item: EditorialMedia }>(base, `media/${encodeURIComponent(value)}`)
-        .then((result) => {
-          if (active) setItem(result.item);
+      void (
+        opened
+          ? opened.then((answer) =>
+              answer.kind === 'ready'
+                ? answer.value
+                : answer.kind === 'unavailable'
+                  ? Promise.reject(new Error('Cover unavailable'))
+                  : lookup(),
+            )
+          : lookup()
+      )
+        .then((media) => {
+          if (active) setItem(media);
         })
         .catch(() => {
           if (active) setFailed(true);

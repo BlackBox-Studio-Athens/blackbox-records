@@ -1,6 +1,7 @@
 import type { InternalApiComponents, InternalApiOperations } from '@blackbox/api-client/internal';
 import type { parsePublicationDetail } from './item-publication-schema';
 import { extractSafeProblemDetail } from './problem-details';
+import { takeEarlyRead } from '../early-reads';
 
 export type InternalVariantSummary = InternalApiComponents['schemas']['InternalVariantSummary'];
 export type InventoryRow = InternalApiComponents['schemas']['InventoryPage']['items'][number];
@@ -77,15 +78,20 @@ export function createInternalStockApi({ backendBaseUrl = '', fetcher = fetch }:
     init?: RequestInit,
     query?: Record<string, string | number | undefined>,
   ): Promise<TResponse> {
-    const response = await fetcher(buildInternalStockApiUrl(backendBaseUrl, path, query), {
-      credentials: 'same-origin',
-      ...init,
-      cache: 'no-store',
-      headers: {
-        ...(init?.body ? { 'content-type': 'application/json' } : {}),
-        ...init?.headers,
-      },
-    });
+    const url = buildInternalStockApiUrl(backendBaseUrl, path, query);
+    // A full page load may have started this screen read already.
+    const early = !init ? takeEarlyRead(url) : undefined;
+    const response = early
+      ? await early
+      : await fetcher(url, {
+          credentials: 'same-origin',
+          ...init,
+          cache: 'no-store',
+          headers: {
+            ...(init?.body ? { 'content-type': 'application/json' } : {}),
+            ...init?.headers,
+          },
+        });
 
     if (!response.ok) {
       const body = await readErrorBody(response);
@@ -113,6 +119,10 @@ export function createInternalStockApi({ backendBaseUrl = '', fetcher = fetch }:
     },
     async readPublication(variantId: string): Promise<CatalogItemPublishDetail> {
       const body = await fetchJson<unknown>(`/api/internal/variants/${encodeURIComponent(variantId)}/publication`);
+      return (await import('./item-publication-schema')).parsePublicationDetail(body);
+    },
+    /** Parses a shop state another read already returned, such as the record page's combined read. */
+    async parsePublication(body: unknown): Promise<CatalogItemPublishDetail> {
       return (await import('./item-publication-schema')).parsePublicationDetail(body);
     },
     publishItem(variantId: string, body: CatalogItemPublishCommand) {
