@@ -41,3 +41,8 @@
 - `node --import tsx --test scripts/ops/ops.spec.ts` passed 29 tests. The new tests cover the single token read and retry after a failed read, the bounded and sanitized 422 reason, and the boolean conversion in the gallery save body.
 - `item show` rejected the Hay Stealthy history because a paid checkout entry names the actor `stripe-webhook`, not an email. The backend OpenAPI schema declares `actorEmail` as an email, so the contract and the stored data disagree. The CLI now accepts a bounded actor without control, bidi or space characters. The item show test includes a `stripe-webhook` entry. 29 tests passed after the change.
 - After the actor and problem-detail fixes, `pnpm validate` passed on the final tree. Summary: `.codex-artifacts/validation/2026-12-21T17-23-22-880Z-8128-99d5b0/summary.json`. Repository gates only.
+
+## Release (21 December 2026)
+
+- Commits `2db49ded` (operator CLI), `58fd216b` (idle log filters) and `d11fb44f` (evidence) pushed to `main`. Push run [50861363466](https://github.com/BlackBox-Studio-Athens/blackbox-records/actions/runs/50861363466) passed checks, e2e, staff previews and `deploy-uat`.
+- PRD promotion [50863115725](https://github.com/BlackBox-Studio-Athens/blackbox-records/actions/runs/50863115725) succeeded. PRD `release.json` and the Worker `X-Release-SHA` report `d11fb44fe74e9618fcf5674a5774248dea08e89b`, run 698, with accepted publication `bea95a0e` (the LOTUS gallery). The public Anarchotribal offer stayed available at EUR 20.00 after the release.
