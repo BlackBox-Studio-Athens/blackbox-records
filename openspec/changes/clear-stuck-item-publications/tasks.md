@@ -30,6 +30,8 @@
 
 ## 3. Release
 
-- [ ] 3.1 `pnpm validate`, `pnpm validate:editor`, UAT release, PRD promotion on the owner's request.
+- [x] 3.1 `pnpm validate`, `pnpm validate:editor`, UAT release, PRD promotion on the owner's request.
   - 9 December 2026: `pnpm validate` passed 62/62 (`.codex-artifacts/validation/2026-12-09T15-19-09-392Z-42608-43aa84`); `pnpm validate:editor` passed in Chromium and Firefox (`2026-12-09T15-08-47-973Z-56212-01f740`). UAT and PRD releases are pending.
-- [ ] 3.2 The owner presses Check again on Resurrection in PRD, and the outcome is recorded here.
+- [x] 3.2 The owner presses Check again on Resurrection in PRD, and the outcome is recorded here.
+  - 9 December 2026: UAT release run 48336016140 (green on attempt 2; one Chromium focus check in staff previews flaked) and PRD promotion run 48342304537 (PRD serves `7db32b41`, run #696). The owner pressed Check again on Resurrection and reported that it worked.
+  - Log and D1 check (10 December 2026, read-only token): at 16:09:24 UTC `POST …/variant_vcb131c36c3c5c89ae60c82d69bece9e7/publication/verify` returned 200 with a difference, so nothing closed. At 16:09:37 the owner's Publish again (`POST …/publication`) marked parked operation `7a768a58` (`identity_conflict`) `superseded` at 16:09:33 and its replacement `9e7e8c85` reached `completed` at 16:09:41. No `item_publication*` failure event exists in the previous 3 days. The fix was Publish again, not a verified close.

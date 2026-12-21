@@ -12,6 +12,6 @@
 
 ## 3. Cabin checkout reveal
 
-- [ ] 3.1 Resolve private volume membership and Stripe totals in the existing checkout flow. Check group isolation, unchanged one-use and expiry rules, and the same Session handoff.
-- [ ] 3.2 Integrate the approved Cabin reveal. Check both volumes, mobile layout at 320 and 390 px, reduced motion, stable opt-in music, and the fallback and ordinary checkout paths.
-- [ ] 3.3 Run local validation and the release web build. Verify the integrated UAT checkout and CI release gates, then promote the exact SHA and verify production identity and behavior.
+- [x] 3.1 Resolve private volume membership and Stripe totals in the existing checkout flow. Check group isolation, unchanged one-use and expiry rules, and the same Session handoff.
+- [x] 3.2 Integrate the approved Cabin reveal. Check both volumes, mobile layout at 320 and 390 px, reduced motion, stable opt-in music, and the fallback and ordinary checkout paths.
+- [x] 3.3 Run local validation and the release web build. Verify the integrated UAT checkout and CI release gates, then promote the exact SHA and verify production identity and behavior.
