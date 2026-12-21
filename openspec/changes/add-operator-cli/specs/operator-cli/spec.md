@@ -22,12 +22,13 @@ The CLI SHALL use the operator's human Access session and send a fresh token loo
 
 ### Requirement: Confirm writes explicitly
 
-The CLI SHALL require an explicit UAT or PRD target and display a JSON write plan before remote work. It SHALL apply only with `--apply` and either the exact environment name typed at an interactive prompt or `--yes`. Applying to PRD SHALL also require `--confirm-live`.
+The CLI SHALL require an explicit UAT or PRD target and display a JSON plan before writes. It SHALL apply only with `--apply` and either the exact environment name typed at an interactive prompt or `--yes`. Applying to PRD SHALL also require `--confirm-live`.
 
 #### Scenario: Preview a write
 
 - **WHEN** the operator runs a valid write command without `--apply`, with or without `--yes`
-- **THEN** the CLI displays the plan and makes zero remote requests
+- **THEN** the CLI displays the plan and makes no writes
+- **AND** only the price plan reads Staff to show the current price
 
 #### Scenario: Apply without a terminal
 
@@ -93,3 +94,42 @@ The CLI SHALL validate Show JSON with the shared schema before remote work. Appl
 - **WHEN** the workspace already contains a Show with the same title and date
 - **THEN** the CLI reports its identity without uploading another poster or creating another Show
 - **AND** if the CLI originally created the private draft, it can finish saving or publishing that draft
+
+### Requirement: Inspect existing items
+
+The CLI SHALL search Staff inventory and read a selected variant using GET only. Query parameters SHALL be validated on an explicit GET path allowlist.
+
+#### Scenario: Inspect an item before changing stock
+
+- **WHEN** an operator selects a variant from inventory search
+- **THEN** item detail reports stock and revision, copies owed and held, pre-order state, recent stock history, price and publication status
+
+### Requirement: Change existing item selling state with the Staff commands
+
+The CLI SHALL use the normal confirmation gates and Staff revision checks to change an existing price, end an open pre-order or publish a priced item.
+
+#### Scenario: Apply a reviewed price change
+
+- **WHEN** the operator confirms the displayed previous and new prices
+- **THEN** the CLI submits the price command with the reviewed catalog revision and a UUIDv4
+- **AND** for an already published item it requests checkout and website publication against the reviewed CMS revision after the price command completes
+
+#### Scenario: End a pre-order and publish a priced item
+
+- **WHEN** the operator ends a pre-order and then counts the copies with `stock set`
+- **THEN** pre-order closure uses the current stock revision and the subsequent count uses its own revision and idempotency key
+- **AND** the operator can explicitly publish the priced item and optionally change Coming Soon to Sold Out when online stock is available
+
+### Requirement: Append and publish a Release gallery image
+
+The CLI SHALL validate the local image, append a media reference and alt text to the saved Release under a revision precondition, and preserve the cover and existing fields. With `--publish` it SHALL submit the exact reviewed revision and baseline to Content Publication and report the operation ID and website status.
+
+#### Scenario: The Release already has an unpublished draft
+
+- **WHEN** the Release has a private revision
+- **THEN** the CLI stops before uploading media
+
+#### Scenario: Another operator changes the Release
+
+- **WHEN** the saved revision or accepted baseline changes after it is read
+- **THEN** the CLI reports a conflict and does not replace or publish the other operator's changes

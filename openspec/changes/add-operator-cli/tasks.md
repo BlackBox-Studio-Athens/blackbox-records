@@ -21,6 +21,14 @@
 - [x] 4.2 Review and publish the exact saved Show revision through Content Publication. Report the operation ID and website status.
 - [x] 4.3 Document Show create and verify it with mocked CLI tests, changed-file lint and format, and strict OpenSpec validation. Record evidence in [validation.md](validation.md).
 
+## 5. Existing items and release gallery
+
+- [x] 5.1 Add GET-only inventory search and item detail, including stock history, price and publication status.
+- [x] 5.2 Add revision-checked price changes, pre-order closure and item publication, with the existing write gates.
+- [x] 5.3 Append a gallery image to a saved Release and optionally publish the reviewed revision through Content Publication.
+- [x] 5.4 Document the commands and verify the HTTP contracts, confirmation gates and conflicts with mocked tests. Record results in [validation.md](validation.md).
+- [x] 5.5 Fix the issues found in the first PRD use. Read the Access token once per invocation. Report Staff's bounded validation reason for rejected writes. Convert stored typed values and 0/1 flags to the editor form before a gallery save. Accept system actors such as `stripe-webhook` in stock history. Cover each fix with a mocked test.
+
 ## Workflow follow-up
 
 - The coordinator runs the first hosted UAT check. See [local verification](validation.md).

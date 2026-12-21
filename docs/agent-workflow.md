@@ -50,9 +50,23 @@ pnpm ops distro create --env uat --title "Example record" --artist "Example arti
 pnpm ops distro setup --env uat --id CMS_RECORD_ID --price 25.00 --copies 4
 pnpm ops stock set --env uat --variant variant_example_standard --copies 4
 pnpm ops show create uat --file ".\show.json" --poster ".\poster.webp" --publish
+pnpm ops item find --env uat --q "Anarchotribal"
+pnpm ops item show --env uat --variant variant_anarchotribal-vinyl_standard
+pnpm ops preorder end --env uat --variant variant_anarchotribal-vinyl_standard
+pnpm ops price set --env uat --variant variant_anarchotribal-vinyl_standard --price 20.00
+pnpm ops item publish --env uat --variant variant_anarchotribal-vinyl_standard --clear-coming-soon
+pnpm ops release gallery add --env uat --id CMS_RELEASE_ID --image ".\lotus.webp" --alt "LOTUS release photo" --publish
 ```
 
 The CLI prints a JSON plan before each write. Add `--apply` and type `UAT` or `PRD` exactly in an interactive terminal. Add `--yes` with `--apply` to skip the prompt and terminal requirement. All PRD writes also require `--confirm-live`. The plan reports `"confirmation": "typed"` or `"confirmation": "--yes"`. A command without `--apply` stays a dry run, even with `--yes`.
+
+`item find` shows up to 25 inventory matches, including the variant and linked CMS IDs. Refine the query if the result reports more matches. `item show` reads current stock, price, publication status and up to 25 recent stock entries. Both commands use GET and require only an Access session for the selected environment.
+
+`preorder end` closes the pre-order at the current stock revision. Review the stock history and use `stock set --copies <physical-count>` to count separately. `price set` reads Selling and item publication state even in a dry run so the plan shows both prices. It sets a fixed EUR price on an existing priced item and submits checkout and website publication if the item is already on sale. Resolve any private item draft before changing and publishing its price.
+
+`item publish` requests shop and website publication of the saved CMS revision for a priced item. Add `--clear-coming-soon` after closing the pre-order and counting stock to change Coming Soon to Sold Out when online stock runs out. This flag requires copies available to buy online and clears the expected month. The CLI reports the stock change separately from publication.
+
+`release gallery add` accepts a CMS Release ID or `--slug <release-slug>`. Use a local JPG, PNG or WebP of up to 20 MiB and 100 megapixels. The command keeps the existing cover and gallery and refuses a Release with a private revision. Add `--publish` to review and submit the saved gallery revision through Content Publication. If the review finds other website changes, the gallery revision stays private. Use the reported operation ID to check a pending or unconfirmed website update in Staff publication history.
 
 Add `--publish` to Distro create or setup to request shop publication after setup completes. The usual publication checks still apply. Stock counts deduct copies owed from the physical count when setting the online quantity.
 
@@ -60,4 +74,4 @@ For `show create`, use `uat` or `prd` as the positional environment. The JSON fi
 
 With `--apply`, Show create saves a private draft. Add `--publish` to review and publish that draft through Content Publication. Linked Artists and Releases must already be on the website. `status live` confirms snapshot acceptance. For `pending` or an unconfirmed publication, check the reported operation ID in Staff publication history. A Show with the same title and date is reported before poster upload. A retry can resume a private draft created by the CLI using its saved fields and poster. Open other matching drafts in Staff to finish them.
 
-The CLI retries a transient write once with the same request identity. If Distro setup or publication remains unconfirmed, use the reported operation ID to check the item. For an unconfirmed stock count, check the variant's stock history. Each invocation has a new operation ID.
+The CLI retries replayable transient writes once with the same request identity. If Distro setup, pricing or publication remains unconfirmed, use the reported operation ID to check the item. For an unconfirmed recount, check the variant's stock history. For an unconfirmed stock state or gallery save, read the current Stock or Release before starting another operation. Each invocation has a new operation ID.

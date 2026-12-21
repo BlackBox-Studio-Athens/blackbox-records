@@ -11,6 +11,7 @@ Staff operators need to set up Distro items, record physical stock counts and ad
 - Show each write plan and require `--apply` plus typed confirmation or explicit `--yes`. PRD writes also require the live confirmation flag.
 - Let Distro create and retry accept an omitted legacy `group` when EmDash returns the default empty value.
 - Add Show create with local JSON and a poster, private draft save, duplicate detection and optional Content Publication.
+- Inspect existing items and record history. Change prices, close pre-orders, put priced items on sale and add a release gallery image through the Staff contracts.
 - Verify the CLI with mocked cloudflared and HTTP requests.
 
 ## Capabilities

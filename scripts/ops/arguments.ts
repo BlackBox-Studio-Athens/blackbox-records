@@ -9,6 +9,16 @@ export type EuroMinor = number & { readonly unit: 'EuroMinor' };
 export type Copies = number & { readonly unit: 'Copies' };
 export type CmsId = string & { readonly kind: 'CmsId' };
 export type VariantId = string & { readonly kind: 'VariantId' };
+export type ReleaseSlug = string & { readonly kind: 'ReleaseSlug' };
+
+export const cmsIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
+export const variantIdPattern = /^variant_[A-Za-z0-9_-]+$/;
+const releaseSlugPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const unsafeQueryText = /[\p{Cc}\p{Bidi_Control}]/u;
+
+export function validSearchQuery(value: string) {
+  return value.trim().length > 0 && value.length <= 200 && !unsafeQueryText.test(value);
+}
 
 export function environmentOf(value: unknown): OperatorEnvironment {
   if (value === 'uat' || value === 'prd') return value;
@@ -34,12 +44,12 @@ function copiesOf(value: string): Copies {
 }
 
 export function cmsIdOf(value: unknown): CmsId {
-  if (typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)) return value as CmsId;
+  if (typeof value === 'string' && cmsIdPattern.test(value)) return value as CmsId;
   throw new OpsError('Use a valid CMS record or media ID.');
 }
 
 export function variantIdOf(value: unknown): VariantId {
-  if (typeof value === 'string' && /^variant_[A-Za-z0-9_-]+$/.test(value)) return value as VariantId;
+  if (typeof value === 'string' && variantIdPattern.test(value) && value.length <= 256) return value as VariantId;
   throw new OpsError('Use a valid variant ID (variant_…).');
 }
 
@@ -64,9 +74,24 @@ export type DistroCreate = DistroOptions & {
 export type DistroSetup = DistroOptions & { action: 'distro setup'; id: CmsId };
 export type StockSet = WriteOptions & { action: 'stock set'; variant: VariantId; copies: Copies };
 export type ShowCreate = WriteOptions & { action: 'show create'; file: string; poster: string; publish: boolean };
-export type WriteCommand = DistroCreate | DistroSetup | StockSet | ShowCreate;
+export type PriceSet = WriteOptions & { action: 'price set'; variant: VariantId; price: EuroMinor };
+export type PreorderEnd = WriteOptions & { action: 'preorder end'; variant: VariantId };
+export type ItemPublish = WriteOptions & { action: 'item publish'; variant: VariantId; clearComingSoon: boolean };
+export type GalleryAdd = WriteOptions & {
+  action: 'release gallery add';
+  release: { id: CmsId } | { slug: ReleaseSlug };
+  image: string;
+  alt: string;
+  publish: boolean;
+};
+export type WriteCommand =
+  DistroCreate | DistroSetup | StockSet | ShowCreate | PriceSet | PreorderEnd | ItemPublish | GalleryAdd;
 type OpsCommand =
-  WriteCommand | { action: 'login'; env: OperatorEnvironment } | { action: 'whoami'; env: OperatorEnvironment };
+  | WriteCommand
+  | { action: 'login'; env: OperatorEnvironment }
+  | { action: 'whoami'; env: OperatorEnvironment }
+  | { action: 'item find'; env: OperatorEnvironment; query: string }
+  | { action: 'item show'; env: OperatorEnvironment; variant: VariantId };
 
 function required(value: unknown, flag: string): string {
   if (typeof value !== 'string' || !value.trim()) throw new OpsError(`--${flag} is required.`);
@@ -93,6 +118,20 @@ function distroFlags(values: Record<string, unknown>): DistroOptions {
 
 function environmentOption(): Option {
   return new Option('--env <uat|prd>', 'Staff environment.').choices(environments).makeOptionMandatory();
+}
+
+function variantOptions(command: Command) {
+  return command.addOption(environmentOption()).requiredOption('--variant <id>', 'Variant ID.');
+}
+
+function releaseTarget(values: Record<string, unknown>): GalleryAdd['release'] {
+  if (values.id !== undefined) {
+    if (values.slug !== undefined) throw new OpsError('Choose one of --id or --slug.');
+    return { id: cmsIdOf(values.id) };
+  }
+  const slug = required(values.slug, 'slug');
+  if (!releaseSlugPattern.test(slug)) throw new OpsError('Use a valid Release slug.');
+  return { slug: slug as ReleaseSlug };
 }
 
 function confirmationOptions(command: Command): Command {
@@ -199,7 +238,87 @@ export function parseCommand(
       };
     });
 
-  for (const leaf of [whoami, create, setup, set, createShow]) {
+  const item = program.command('item').description('Inspect and publish existing items.');
+  const find = item
+    .command('find')
+    .description('Search Staff inventory.')
+    .addOption(environmentOption())
+    .requiredOption('--q <text>', 'Inventory search text.')
+    .action((values: Record<string, unknown>) => {
+      const query = required(values.q, 'q').trim();
+      if (!validSearchQuery(query)) throw new OpsError('--q must be up to 200 characters of search text.');
+      command = { action: 'item find', env: environmentOf(values.env), query };
+    });
+  const showItem = variantOptions(
+    item.command('show').description('Read stock, price, publication and stock history.'),
+  ).action((values: Record<string, unknown>) => {
+    command = { action: 'item show', env: environmentOf(values.env), variant: variantIdOf(values.variant) };
+  });
+  const publishItem = confirmationOptions(variantOptions(item.command('publish').description('Publish a priced item.')))
+    .option('--clear-coming-soon', 'Set the zero-stock state to Sold Out after copies are available online.')
+    .action((values: Record<string, unknown>) => {
+      command = {
+        action: 'item publish',
+        ...writeFlags(values),
+        variant: variantIdOf(values.variant),
+        clearComingSoon: values.clearComingSoon === true,
+      };
+    });
+
+  const price = program.command('price').description('Change existing item prices.');
+  const setPrice = confirmationOptions(variantOptions(price.command('set').description('Set a fixed EUR price.')))
+    .requiredOption('--price <EUR>', 'Positive EUR amount with up to two decimal places.')
+    .action((values: Record<string, unknown>) => {
+      command = {
+        action: 'price set',
+        ...writeFlags(values),
+        variant: variantIdOf(values.variant),
+        price: euroMinorOf(required(values.price, 'price').trim()),
+      };
+    });
+
+  const preorder = program.command('preorder').description('Manage an existing pre-order.');
+  const endPreorder = confirmationOptions(
+    variantOptions(preorder.command('end').description('End a pre-order cycle.')),
+  ).action((values: Record<string, unknown>) => {
+    command = { action: 'preorder end', ...writeFlags(values), variant: variantIdOf(values.variant) };
+  });
+
+  const gallery = program.command('release').description('Edit a saved Release.').command('gallery');
+  const addGallery = confirmationOptions(
+    gallery.command('add').description('Append an image to a Release gallery.').addOption(environmentOption()),
+  )
+    .option('--id <id>', 'Release CMS ID.')
+    .option('--slug <slug>', 'Release CMS slug.')
+    .requiredOption('--image <file>', 'Path to the gallery image.')
+    .requiredOption('--alt <text>', 'Image alternative text.')
+    .option('--publish', 'Request Content Publication after saving the Release.')
+    .action((values: Record<string, unknown>) => {
+      const alt = required(values.alt, 'alt').trim();
+      if (alt.length > 1000) throw new OpsError('--alt must be at most 1000 characters.');
+      command = {
+        action: 'release gallery add',
+        ...writeFlags(values),
+        release: releaseTarget(values),
+        image: required(values.image, 'image'),
+        alt,
+        publish: values.publish === true,
+      };
+    });
+
+  for (const leaf of [
+    whoami,
+    create,
+    setup,
+    set,
+    createShow,
+    find,
+    showItem,
+    publishItem,
+    setPrice,
+    endPreorder,
+    addGallery,
+  ]) {
     for (const option of leaf.options) {
       const flag = option.long;
       if (!flag) continue;

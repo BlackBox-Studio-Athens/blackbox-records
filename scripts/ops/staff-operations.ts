@@ -12,6 +12,7 @@ import {
   type StockSet,
   type VariantId,
 } from './arguments';
+import { itemPublicationResultSchema, itemPublicationSchema, type ItemPublication } from './staff-contracts';
 
 type Report = (message: string) => void;
 type SavedDistro = { title: string; format: DistroCreate['format'] };
@@ -109,36 +110,49 @@ export async function uploadArtwork(client: StaffClient, body: FormData): Promis
   return cmsIdOf(item.id);
 }
 
-function variantPath(variant: VariantId) {
+export function variantPath(variant: VariantId) {
   return `/api/internal/variants/${variant}`;
 }
 
-async function publishItem(client: StaffClient, variant: VariantId, report: Report): Promise<boolean> {
-  const path = `${variantPath(variant)}/publication`;
-  const detail = readResult(
-    z.object({
-      expectedRevision: z.number().int().positive(),
-      cmsRevision: z.string().min(1).max(512),
-      pending: z.object({ operationId: z.uuid() }).nullable(),
-      operationStatus: journalStatus.nullish(),
-      publicationStatus: websiteStatus.nullish(),
-    }),
-    await client.request(path),
+export async function readItemPublication(client: StaffClient, variant: VariantId) {
+  return readResult(
+    itemPublicationSchema,
+    await client.request(`${variantPath(variant)}/publication`),
     'Publication lookup',
   );
-  if (detail.pending || detail.operationStatus === 'needs_review' || detail.publicationStatus === 'failed') {
+}
+
+export function requirePublishableItem(detail: ItemPublication): void {
+  if (detail.availability === 'retired') throw new OpsError('The item is retired.');
+  if (
+    detail.pending ||
+    detail.operationStatus === 'pending' ||
+    detail.operationStatus === 'needs_review' ||
+    detail.publicationStatus === 'pending' ||
+    detail.publicationStatus === 'failed'
+  ) {
     const retainedId = detail.pending ? ` operationId ${detail.pending.operationId}` : '';
-    report(
+    throw new OpsError(
       `Publication${retainedId} status ${detail.publicationStatus === 'failed' ? 'failed' : (detail.operationStatus ?? 'pending')}.`,
     );
-    return false;
   }
+}
 
-  const operationId = randomUUID();
+export async function publishItem(
+  client: StaffClient,
+  variant: VariantId,
+  report: Report,
+  reviewed?: { detail: ItemPublication; operationId: string },
+): Promise<boolean> {
+  const { detail, operationId } = reviewed ?? {
+    detail: await readItemPublication(client, variant),
+    operationId: randomUUID(),
+  };
+  requirePublishableItem(detail);
   report(`Publication operationId ${operationId}.`);
   const result = readResult(
-    catalogResult,
-    await client.request(path, {
+    itemPublicationResultSchema,
+    await client.request(`${variantPath(variant)}/publication`, {
       body: {
         operationId,
         expectedRevision: detail.expectedRevision,

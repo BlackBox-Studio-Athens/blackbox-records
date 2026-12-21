@@ -1,16 +1,15 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { setTimeout as delay } from 'node:timers/promises';
 import {
   changedPublicationFields,
   cmsContentSchemas,
   createShowsContentSchema,
   publicationRecordSchema,
-  publicationReviewSchema,
 } from '@blackbox/content-model';
 import { z } from 'zod';
 import type { StaffClient } from './access';
 import { cmsIdOf, OpsError } from './arguments';
+import { publishSavedContent, reviewSavedContent } from './content-publication';
 import { editorialResult, editorialSlug, readResult, uploadArtwork } from './staff-operations';
 
 const showsPath = '/_emdash/api/content/shows';
@@ -79,16 +78,6 @@ async function findShow(client: StaffClient, show: ShowInput, slug: string) {
   }
 }
 
-const publicationReview = z.object({
-  baseline: publicationReviewSchema.shape.baseline.unwrap(),
-  entries: z
-    .array(
-      publicationRecordSchema.extend({ before: fields.nullable(), after: fields, issues: z.array(z.string()) }).strip(),
-    )
-    .length(1),
-  dependencies: z.array(z.unknown()),
-});
-
 async function publishShow(
   client: StaffClient,
   show: ShowInput,
@@ -98,48 +87,16 @@ async function publishShow(
 ) {
   const { item, _rev } = saved;
   const record = { collection: 'shows', recordId: item.id, expectedRevision: _rev };
-  const review = readResult(
-    publicationReview,
-    await client.request(`${blackboxPath}/publication-review`, { body: { records: [record] } }),
-    'Show publication review',
-  );
-  const entry = review.entries[0]!;
-  if (
-    entry.collection !== 'shows' ||
-    entry.recordId !== item.id ||
-    entry.expectedRevision !== _rev ||
-    !matchesShow(entry.after, show)
-  ) {
+  const { entry, baseline } = await reviewSavedContent(client, record, 'Show');
+  if (!matchesShow(entry.after, show)) {
     throw new OpsError('Publication review returned a different Show or revision.');
-  }
-  if (entry.issues.length || review.dependencies.length) {
-    throw new OpsError(`Show ${item.id} has publication issues or required dependencies. Review it in Staff.`);
   }
   if (!changedPublicationFields(entry).length) {
     report(`Show ${item.id} is already on the website.`);
     return true;
   }
 
-  const publication = z.object({ id: z.literal(operationId), status: z.enum(['pending', 'live', 'failed']) });
-  report(`Show publication operationId ${operationId}.`);
-  let result = readResult(
-    publication,
-    await client.request(`${blackboxPath}/content-publications`, {
-      body: { id: operationId, baseline: review.baseline, records: [record] },
-    }),
-    'Show publication',
-  );
-  const deadline = Date.now() + 60_000;
-  while (result.status === 'pending' && Date.now() < deadline) {
-    await delay(2_000);
-    result = readResult(
-      publication,
-      await client.request(`${blackboxPath}/publications/${operationId}`),
-      'Show publication status',
-    );
-  }
-  report(`Show publication operationId ${operationId} status ${result.status}.`);
-  return result.status === 'live';
+  return publishSavedContent(client, record, baseline, operationId, 'Show', report);
 }
 
 export async function createShow(

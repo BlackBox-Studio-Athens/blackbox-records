@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import sharp from 'sharp';
-import { createStaffClient, staffOrigin } from './access';
+import { createStaffClient, problemDetail, staffOrigin } from './access';
 import { parseCommand, type OperatorEnvironment } from './arguments';
 import { runOps } from './cli';
 
@@ -15,6 +15,58 @@ const token = `fixture.${Buffer.from(JSON.stringify({ email: operatorEmail })).t
 const variant = 'variant_resurrection_standard';
 const stockArgs = ['stock', 'set', '--variant', variant, '--copies', '3'];
 const setupArgs = ['distro', 'setup', '--id', 'distro_01J8', '--price', '25,50', '--copies', '4'];
+const itemPath = `/api/internal/variants/${variant}`;
+const cmsPath = '/_emdash/api/content/releases/release_01J8';
+const itemArgs = ['--env', 'uat', '--variant', variant];
+const priceArgs = ['price', 'set', ...itemArgs, '--price', '20'];
+const applied = ['--apply', '--yes'];
+const timestamp = '2026-12-19T13:00:00.000Z';
+const uuid4 = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const priceDetail = {
+  variantId: variant,
+  expectedRevision: 2,
+  price: { kind: 'fixed', currencyCode: 'EUR', amountMinor: 2200 },
+  requiresLiveConfirmation: false,
+};
+const itemPublication = {
+  expectedRevision: 2,
+  cmsRevision: 'draft_rev',
+  requiresLiveConfirmation: false,
+  title: 'Anarchotribal',
+  collection: 'releases',
+  cmsSourceId: 'release_01J8',
+  availability: 'published',
+  pending: null,
+  operationStatus: null,
+  publicationStatus: null,
+  startedAt: null,
+};
+const preorder = {
+  shipEstimate: { kind: 'month', month: '2027-01', part: null },
+  startedAt: timestamp,
+  open: true,
+};
+const stockDetail = {
+  variantId: variant,
+  sourceId: 'anarchotribal',
+  sourceKind: 'release',
+  storeItemSlug: 'anarchotribal-vinyl',
+  displayName: 'Anarchotribal',
+  owedQuantity: 2,
+  heldQuantity: 1,
+  availableOnlineQuantity: 29,
+  availabilityAlertCount: 0,
+  stock: {
+    revision: 6,
+    onlineQuantity: 30,
+    quantity: 30,
+    zeroStockState: 'coming_soon',
+    expectedMonth: '2027-01',
+    showLowStock: false,
+    preorder,
+    updatedAt: timestamp,
+  },
+};
 const editorial = (data: object) => Response.json({ success: true, data });
 
 function harness(fetcher: typeof fetch) {
@@ -65,6 +117,394 @@ void test('validates the environment, command flags, prices, copies and IDs', ()
   );
 });
 
+void test('item reads use GET, encode inventory text and report only operator fields', async () => {
+  const query = 'Σιδους & price=22';
+  const seen: string[] = [];
+  const history = {
+    actorEmail: operatorEmail,
+    variantId: variant,
+    id: 'change_record',
+    type: 'change',
+    reason: 'offline_sale',
+    quantityDelta: -2,
+    notes: 'Bazaar sale\u202e\u009b cs_live_A1000000000',
+    recordedAt: timestamp,
+  };
+  const mock = harness(async (input, init) => {
+    const url = new URL(String(input));
+    seen.push(url.pathname);
+    assert.equal(url.origin, uat);
+    assert.equal(init?.method, 'GET');
+    assert.equal(init?.body, undefined);
+    assert.equal(init?.redirect, 'manual');
+    assert.equal(new Headers(init?.headers).get('cf-access-token'), token);
+    switch (url.pathname) {
+      case '/api/internal/inventory':
+        assert.deepEqual(
+          [...url.searchParams],
+          [
+            ['q', query],
+            ['limit', '25'],
+          ],
+        );
+        return Response.json({
+          before: timestamp,
+          items: [
+            {
+              variantId: variant,
+              displayName: 'Anarchotribal',
+              itemType: 'Vinyl 12-inch',
+              quantity: 30,
+              onlineQuantity: 30,
+              sourceId: 'anarchotribal',
+              sourceKind: 'release',
+              storeItemSlug: 'anarchotribal-vinyl',
+              cmsSourceId: 'release_01J8',
+              availabilityState: 'stocked',
+              websiteListing: 'listed',
+            },
+          ],
+        });
+      case `${itemPath}/stock`:
+        return Response.json(stockDetail);
+      case `${itemPath}/stock/history`:
+        assert.equal(url.search, '?limit=25');
+        return Response.json({
+          entries: [
+            history,
+            {
+              ...history,
+              id: 'sale_1',
+              actorEmail: 'stripe-webhook',
+              reason: 'checkout_paid',
+              quantityDelta: -1,
+              notes: null,
+            },
+          ],
+          variantId: variant,
+        });
+      case `${itemPath}/price`:
+        return Response.json(priceDetail);
+      case `${itemPath}/publication`:
+        return Response.json(itemPublication);
+      default:
+        assert.fail(url.pathname);
+    }
+  });
+  assert.equal(await runOps(['item', 'find', '--env', 'uat', '--q', query], mock), 0, mock.output.join('\n'));
+  assert.deepEqual(JSON.parse(mock.output.at(-1)!), {
+    items: [
+      {
+        variantId: variant,
+        title: 'Anarchotribal',
+        format: 'Vinyl 12-inch',
+        quantity: 30,
+        onlineQuantity: 30,
+        availability: 'stocked',
+        websiteListing: 'listed',
+        cmsSourceId: 'release_01J8',
+      },
+    ],
+    more: false,
+  });
+  assert.equal(await runOps(['item', 'show', ...itemArgs], mock), 0, mock.output.join('\n'));
+  const output = mock.output.at(-1)!;
+  const result = JSON.parse(output);
+  assert.deepEqual(result.stock, stockDetail.stock);
+  assert.equal(result.owedQuantity, 2);
+  assert.equal(result.heldQuantity, 1);
+  assert.deepEqual(result.price, priceDetail.price);
+  assert.equal(result.publication.availability, 'published');
+  assert.deepEqual(result.stockHistory, [
+    {
+      actorEmail: operatorEmail,
+      type: 'change',
+      reason: 'offline_sale',
+      quantityDelta: -2,
+      recordedAt: timestamp,
+      notes: 'Bazaar sale\u202e\u009b [redacted]',
+    },
+    {
+      actorEmail: 'stripe-webhook',
+      type: 'change',
+      reason: 'checkout_paid',
+      quantityDelta: -1,
+      recordedAt: timestamp,
+      notes: null,
+    },
+  ]);
+  assert.match(output, /\\u202e\\u009b/);
+  assert.ok(!output.includes(token));
+  assert.equal(seen.length, 5);
+});
+
+void test('transport rejects unexpected query paths, keys, values and write queries before Access', async () => {
+  const mock = harness(() => assert.fail('Refused requests must not reach Staff'));
+  const client = mock.clientFor('uat');
+  const inventory = '/api/internal/inventory';
+  const history = `${itemPath}/stock/history`;
+  for (const [path, query] of [
+    [`${itemPath}/price`, 'limit=1'],
+    [`${itemPath}/selling`, 'q=X'],
+    [cmsPath, 'limit=1'],
+    [inventory, 'q=one&q=two'],
+    [inventory, 'q=one&limit=51'],
+    [inventory, 'q=line%0Abreak'],
+    [inventory, 'q=one&token=x'],
+    [history, 'limit=0'],
+    [history, 'limit=1&cursor=x'],
+    ['/_emdash/api/blackbox/workspace', 'collection=releases&limit=50'],
+  ]) {
+    await assert.rejects(
+      client.request(path, { searchParams: new URLSearchParams(query) }),
+      /restricted to allowlisted/,
+    );
+  }
+  await assert.rejects(
+    client.request(inventory, { body: {}, searchParams: new URLSearchParams({ q: 'a' }) }),
+    /restricted to allowlisted/,
+  );
+  await assert.rejects(client.request(`${history}?limit=25`), /selected HTTPS Staff API/);
+  await assert.rejects(client.request('/api/internal/%2f..%2fother'), /selected HTTPS Staff API/);
+  await assert.rejects(client.request(`${itemPath}/price`, { method: 'PUT' }), /selected HTTPS Staff API/);
+  assert.equal(mock.cloudflaredCalls.length, 0);
+});
+
+void test('price dry run reads the current price, and PRD apply requires the live flag before Access', async () => {
+  const reads: string[] = [];
+  const mock = harness(async (input, init) => {
+    const { pathname } = new URL(String(input));
+    reads.push(pathname);
+    assert.equal(init?.method, 'GET');
+    return Response.json(pathname.endsWith('/selling') ? { state: 'ready', detail: priceDetail } : itemPublication);
+  });
+  const deps = { ...mock, prompt: () => assert.fail('No confirmation prompt') };
+  assert.equal(await runOps([...priceArgs, '--yes'], deps), 0, mock.output.join('\n'));
+  const plan = JSON.parse(mock.output.at(-1)!);
+  assert.equal(plan.mode, 'dry run');
+  assert.deepEqual(plan.previousPrice, priceDetail.price);
+  assert.equal(plan.newPrice, 'EUR 20.00');
+  assert.equal(plan.expectedRevision, 2);
+  assert.deepEqual(reads, [`${itemPath}/selling`, `${itemPath}/publication`]);
+
+  const prdArgs = priceArgs.map((arg) => (arg === 'uat' ? 'prd' : arg));
+  assert.equal(await runOps([...prdArgs, ...applied], deps), 1);
+  assert.match(mock.output.at(-1)!, /requires --confirm-live/);
+  assert.equal(mock.cloudflaredCalls.length, 1);
+});
+
+void test('price set replays the price request identity and publishes against the expected next catalog revision', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const publications: Record<string, unknown>[] = [];
+  const mock = harness(async (input, init) => {
+    const { origin, pathname } = new URL(String(input));
+    assert.equal(origin, prd);
+    if (init?.method === 'GET') {
+      if (pathname === `${itemPath}/selling`) return Response.json({ state: 'ready', detail: priceDetail });
+      if (pathname === cmsPath) {
+        return editorial({
+          _rev: 'draft_rev',
+          item: { id: 'release_01J8', liveRevisionId: 'live_01J8', draftRevisionId: null },
+        });
+      }
+      assert.equal(pathname, `${itemPath}/publication`);
+      return Response.json({ ...itemPublication, expectedRevision: bodies.length ? 3 : 2 });
+    }
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get('X-Blackbox-Request'), '1');
+    assert.equal(headers.get('Origin'), prd);
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(String(init?.body));
+    assert.match(body.operationId, uuid4);
+    if (pathname === `${itemPath}/price`) {
+      bodies.push(body);
+      assert.deepEqual(body, {
+        operationId: body.operationId,
+        expectedRevision: 2,
+        confirmLivePriceChange: true,
+        price: { kind: 'fixed', currencyCode: 'EUR', amountMinor: 2000 },
+      });
+      if (bodies.length === 1) return new Response(null, { status: 503 });
+      return Response.json({ operationId: body.operationId, variantId: variant, status: 'completed' });
+    }
+    assert.equal(pathname, `${itemPath}/publication`);
+    publications.push(body);
+    assert.deepEqual(body, {
+      operationId: body.operationId,
+      expectedRevision: 3,
+      cmsRevision: 'draft_rev',
+      confirmLivePublication: true,
+      retryPublication: false,
+    });
+    return Response.json({
+      operationId: body.operationId,
+      variantId: variant,
+      status: 'completed',
+      publicationStatus: 'live',
+    });
+  });
+  const prdArgs = priceArgs.map((arg) => (arg === 'uat' ? 'prd' : arg));
+  assert.equal(
+    await runOps([...prdArgs, ...applied, '--confirm-live'], {
+      ...mock,
+      interactive: false,
+      prompt: () => assert.fail('Explicit --yes must skip the prompt'),
+    }),
+    0,
+    mock.output.join('\n'),
+  );
+  const [first, second] = bodies;
+  assert.equal(bodies.length, 2);
+  assert.equal(first?.operationId, JSON.parse(mock.output[0]!).operationId);
+  assert.deepEqual(first, second);
+  assert.equal(publications.length, 1);
+  assert.notEqual(first?.operationId, publications[0]?.operationId);
+  assert.match(mock.output.at(-1)!, /website live/);
+});
+
+void test('price conflicts stop the command before publication; withheld items stay withheld', async () => {
+  for (const availability of ['published', 'withheld']) {
+    const requests: string[] = [];
+    const mock = harness(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      requests.push(`${init?.method} ${pathname}`);
+      switch (pathname) {
+        case `${itemPath}/selling`:
+          return Response.json({ state: 'ready', detail: priceDetail });
+        case `${itemPath}/publication`:
+          return Response.json({ ...itemPublication, availability });
+        case cmsPath:
+          return editorial({ _rev: 'draft_rev', item: { id: 'release_01J8', liveRevisionId: 'live_01J8' } });
+        case `${itemPath}/price`:
+          if (availability === 'published') return new Response(null, { status: 409 });
+          return Response.json({
+            operationId: JSON.parse(String(init?.body)).operationId,
+            variantId: variant,
+            status: 'completed',
+          });
+        default:
+          assert.fail(pathname);
+      }
+    });
+    assert.equal(
+      await runOps([...priceArgs, '--apply'], mock),
+      availability === 'withheld' ? 0 : 1,
+      mock.output.join('\n'),
+    );
+    assert.deepEqual(requests, [
+      `GET ${itemPath}/selling`,
+      `GET ${itemPath}/publication`,
+      ...(availability === 'published' ? [`GET ${cmsPath}`] : []),
+      `POST ${itemPath}/price`,
+    ]);
+    if (availability === 'published') assert.match(mock.output.at(-1)!, /409/);
+  }
+});
+
+void test('price set refuses to publish a different CMS revision after completing the price', async () => {
+  let priceChanged = false;
+  const writes: string[] = [];
+  const mock = harness(async (input, init) => {
+    const { pathname } = new URL(String(input));
+    if (init?.method !== 'GET') writes.push(pathname);
+    if (pathname === `${itemPath}/selling`) return Response.json({ state: 'ready', detail: priceDetail });
+    if (pathname === cmsPath) {
+      return editorial({ _rev: 'draft_rev', item: { id: 'release_01J8', liveRevisionId: 'live_01J8' } });
+    }
+    if (pathname === `${itemPath}/price`) {
+      priceChanged = true;
+      return Response.json({
+        operationId: JSON.parse(String(init?.body)).operationId,
+        variantId: variant,
+        status: 'completed',
+      });
+    }
+    return Response.json(
+      priceChanged
+        ? { ...itemPublication, expectedRevision: 3, cmsRevision: 'other_operator_revision' }
+        : itemPublication,
+    );
+  });
+  assert.equal(await runOps([...priceArgs, ...applied], mock), 1);
+  assert.deepEqual(writes, [`${itemPath}/price`]);
+  assert.match(mock.output.at(-1)!, /changed after the price step/);
+});
+
+void test('preorder end uses the stock revision and avoids recounting or retrying a refused stock update', async () => {
+  const requests: string[] = [];
+  let responseStatus = 409;
+  const mock = harness(async (input, init) => {
+    const { pathname } = new URL(String(input));
+    requests.push(`${init?.method} ${pathname}`);
+    if (init?.method === 'GET') return Response.json(stockDetail);
+    assert.equal(init?.method, 'PATCH');
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('X-Blackbox-Request'), '1');
+    assert.equal(headers.get('Origin'), uat);
+    assert.equal(headers.get('Idempotency-Key'), null);
+    assert.deepEqual(JSON.parse(String(init.body)), { expectedRevision: 6, shipEstimate: null });
+    return responseStatus === 200
+      ? Response.json({ ...stockDetail, stock: { ...stockDetail.stock, revision: 7, preorder: null } })
+      : new Response(null, { status: responseStatus });
+  });
+  const args = ['preorder', 'end', ...itemArgs];
+  assert.equal(await runOps(args, mock), 0);
+  assert.equal(mock.cloudflaredCalls.length, 0);
+  for (const status of [409, 503, 200]) {
+    responseStatus = status;
+    assert.equal(await runOps([...args, ...applied], mock), status === 200 ? 0 : 1, mock.output.join('\n'));
+    assert.deepEqual(requests.splice(0), [`GET ${itemPath}/stock`, `PATCH ${itemPath}/stock/preorder`]);
+  }
+  assert.match(mock.output.at(-1)!, /closed.*revision 7/);
+});
+
+void test('item publish can clear Coming Soon without changing the allocation before shop publication', async () => {
+  const requests: string[] = [];
+  const mock = harness(async (input, init) => {
+    const { pathname } = new URL(String(input));
+    requests.push(`${init?.method} ${pathname}`);
+    const stock = { ...stockDetail.stock, preorder: null };
+    if (init?.method === 'PATCH') {
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        expectedRevision: 6,
+        zeroStockState: 'sold_out',
+        expectedMonth: null,
+      });
+      return Response.json({
+        ...stockDetail,
+        stock: { ...stock, revision: 7, zeroStockState: 'sold_out', expectedMonth: null },
+      });
+    }
+    if (pathname === `${itemPath}/stock`) return Response.json({ ...stockDetail, stock });
+    if (pathname === `${itemPath}/selling`) return Response.json({ state: 'ready', detail: priceDetail });
+    if (init?.method === 'GET') return Response.json({ ...itemPublication, availability: 'withheld' });
+    const body = JSON.parse(String(init?.body));
+    assert.match(body.operationId, uuid4);
+    assert.deepEqual(body, {
+      operationId: body.operationId,
+      expectedRevision: 2,
+      cmsRevision: 'draft_rev',
+      confirmLivePublication: true,
+      retryPublication: false,
+    });
+    return Response.json({
+      operationId: body.operationId,
+      variantId: variant,
+      status: 'completed',
+      publicationStatus: 'live',
+    });
+  });
+  const args = ['item', 'publish', ...itemArgs, '--clear-coming-soon'];
+  assert.equal(await runOps([...args, ...applied], mock), 0, mock.output.join('\n'));
+  assert.deepEqual(requests, [
+    `GET ${itemPath}/selling`,
+    `GET ${itemPath}/publication`,
+    `GET ${itemPath}/stock`,
+    `PATCH ${itemPath}/stock/zero-stock-state`,
+    `POST ${itemPath}/publication`,
+  ]);
+});
+
 void test('prints generated help and usage errors without starting an operation', async () => {
   const mock = harness(() => assert.fail('No requests for help or usage errors'));
   for (const args of [[], ['--help']]) {
@@ -113,8 +553,190 @@ async function showFiles(context: { after: (cleanup: () => Promise<void>) => voi
   await sharp({ create: { width: 10, height: 12, channels: 3, background: '#741343' } })
     .png()
     .toFile(poster);
-  return { file, options: ['--file', file, '--poster', poster] };
+  return { file, poster, options: ['--file', file, '--poster', poster] };
 }
+
+const releaseData = {
+  title: 'LOTUS',
+  artist: 'sidus',
+  cover_image: { id: 'media_cover', provider: 'local', url: '/_emdash/api/media/file/cover' },
+  cover_image_alt: 'Existing cover',
+  gallery: [{ image: { id: 'media_existing', provider: 'local' }, image_alt: 'Existing photo' }],
+  summary: 'Release notes',
+};
+const releaseItem = {
+  id: 'release_01J8',
+  slug: 'lotus',
+  status: 'published',
+  liveRevisionId: 'live_01J8',
+  draftRevisionId: null,
+  data: releaseData,
+};
+const galleryArgs = ['release', 'gallery', 'add', '--env', 'uat'];
+
+void test('gallery dry run validates the image locally and PRD requires live confirmation', async (context) => {
+  const { poster, file } = await showFiles(context);
+  const mock = harness(() => assert.fail('No hosted calls during a draft plan or refusal'));
+  const args = ['release', 'gallery', 'add', '--env', 'prd', '--id', releaseItem.id, '--alt', 'LOTUS\u2066 photo'];
+  assert.equal(await runOps([...args, '--image', poster, '--yes', '--publish'], mock), 0);
+  assert.match(mock.output.at(-1)!, /\\u2066/);
+  assert.equal(JSON.parse(mock.output.at(-1)!).mode, 'dry run');
+  assert.equal(await runOps([...args, '--image', file], mock), 1);
+  assert.match(mock.output.at(-1)!, /local JPG, PNG or WebP/);
+  assert.equal(await runOps([...args, '--image', poster, ...applied], mock), 1);
+  assert.match(mock.output.at(-1)!, /requires --confirm-live/);
+  assert.equal(mock.cloudflaredCalls.length, 0);
+});
+
+void test('gallery appends by slug, keeps the cover and other fields and publishes the exact reviewed revision', async (context) => {
+  const { poster } = await showFiles(context);
+  // EmDash returns native booleans as 0/1; the save sends them as true/false, like Staff's editorData.
+  const storedItem = { ...releaseItem, data: { ...releaseData, show_on_home: 1 } };
+  const savedData = {
+    ...releaseData,
+    show_on_home: true,
+    cover_image: { id: 'media_cover' },
+    gallery: [
+      { image: { id: 'media_existing' }, image_alt: 'Existing photo' },
+      { image: { id: 'media_new' }, image_alt: 'New photo' },
+    ],
+  };
+  const baseline = 'a'.repeat(64);
+  const records = [{ collection: 'releases', recordId: releaseItem.id, expectedRevision: 'release-rev-2' }];
+  const requests: string[] = [];
+  let publicationId: string;
+  const mock = harness(async (input, init) => {
+    const url = new URL(String(input));
+    requests.push(`${init?.method} ${url.pathname}`);
+    const headers = new Headers(init?.headers);
+    assert.equal(url.origin, uat);
+    assert.equal(headers.get('X-EmDash-Request'), '1');
+    assert.equal(headers.get('cf-access-token'), token);
+    if (init?.method !== 'GET') assert.equal(headers.get('Origin'), uat);
+    switch (url.pathname) {
+      case '/_emdash/api/content/releases/lotus':
+        return editorial({ _rev: 'release-rev-1', item: storedItem });
+      case '/_emdash/api/media': {
+        assert.ok(init?.body instanceof FormData);
+        assert.equal(init.body.get('deduplicate'), 'true');
+        assert.equal((init.body.get('file') as File).type, 'image/png');
+        assert.ok(init.body.get('thumbnail') instanceof File);
+        return editorial({ item: { id: 'media_new' } });
+      }
+      case cmsPath:
+        assert.deepEqual(JSON.parse(String(init?.body)), { _rev: 'release-rev-1', data: savedData });
+        return editorial({
+          _rev: 'release-rev-2',
+          item: { ...storedItem, draftRevisionId: 'new_draft', data: { ...savedData, show_on_home: 1 } },
+        });
+      case '/_emdash/api/blackbox/publication-review':
+        assert.deepEqual(JSON.parse(String(init?.body)), { records });
+        return Response.json({
+          baseline,
+          dependencies: [],
+          environment: 'uat',
+          entries: [
+            {
+              ...records[0],
+              before: storedItem.data,
+              after: { ...savedData, show_on_home: 1 },
+              issues: [],
+              title: 'LOTUS',
+              slug: 'lotus',
+            },
+          ],
+        });
+      case '/_emdash/api/blackbox/content-publications': {
+        const body = JSON.parse(String(init?.body));
+        publicationId = body.id;
+        assert.match(publicationId, uuid4);
+        assert.deepEqual(body, { id: publicationId, baseline, records });
+        return Response.json({ id: publicationId, status: 'live', requestedAt: 1, completedAt: 2 });
+      }
+      default:
+        assert.fail(url.pathname);
+    }
+  });
+  assert.equal(
+    await runOps(
+      [...galleryArgs, '--slug', 'lotus', '--image', poster, '--alt', 'New photo', '--publish', ...applied],
+      mock,
+    ),
+    0,
+    mock.output.join('\n'),
+  );
+  assert.deepEqual(requests, [
+    'GET /_emdash/api/content/releases/lotus',
+    'POST /_emdash/api/media',
+    `PUT ${cmsPath}`,
+    'POST /_emdash/api/blackbox/publication-review',
+    'POST /_emdash/api/blackbox/content-publications',
+  ]);
+  assert.equal(publicationId!, JSON.parse(mock.output[0]!).operationId);
+  assert.match(mock.output.at(-1)!, /Release gallery publication operationId .* status live/);
+});
+
+void test('gallery stops on a private draft, a stale save or a review with other website changes', async (context) => {
+  const { poster } = await showFiles(context);
+  for (const blockedAt of ['lookup', 'save', 'review']) {
+    const requests: string[] = [];
+    const savedData = {
+      ...releaseData,
+      gallery: [...releaseData.gallery, { image: { id: 'media_new' }, image_alt: 'A photo' }],
+    };
+    const mock = harness(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      requests.push(`${init?.method} ${pathname}`);
+      if (init?.method === 'GET') {
+        return editorial({
+          _rev: 'release-rev-1',
+          item: { ...releaseItem, draftRevisionId: blockedAt === 'lookup' ? 'other_draft' : null },
+        });
+      }
+      if (pathname === '/_emdash/api/media') return editorial({ item: { id: 'media_new' } });
+      if (pathname === cmsPath) {
+        if (blockedAt === 'save') return new Response(null, { status: 409 });
+        return editorial({
+          _rev: 'release-rev-2',
+          item: { ...releaseItem, draftRevisionId: 'new_draft', data: savedData },
+        });
+      }
+      assert.equal(pathname, '/_emdash/api/blackbox/publication-review');
+      return Response.json({
+        baseline: 'a'.repeat(64),
+        dependencies: [],
+        entries: [
+          {
+            collection: 'releases',
+            recordId: releaseItem.id,
+            expectedRevision: 'release-rev-2',
+            before: { ...releaseData, summary: 'Different website copy' },
+            after: savedData,
+            issues: [],
+          },
+        ],
+      });
+    });
+    const args = [
+      ...galleryArgs,
+      '--id',
+      releaseItem.id,
+      '--image',
+      poster,
+      '--alt',
+      'A photo',
+      '--publish',
+      ...applied,
+    ];
+    assert.equal(await runOps(args, mock), 1);
+    assert.deepEqual(requests, [
+      `GET ${cmsPath}`,
+      ...(blockedAt === 'lookup' ? [] : ['POST /_emdash/api/media', `PUT ${cmsPath}`]),
+      ...(blockedAt === 'review' ? ['POST /_emdash/api/blackbox/publication-review'] : []),
+    ]);
+    assert.match(mock.output.at(-1)!, /unpublished revision|409|differs from the planned gallery change/);
+  }
+});
 
 void test('parses Show create with a positional environment and the shared write flags', () => {
   const args = ['show', 'create', 'prd', '--file', 'show.json', '--poster', 'poster.png'];
@@ -418,7 +1040,7 @@ void test('PRD writes need apply, live confirmation and an exact interactive ans
     }),
     0,
   );
-  assert.equal(mock.cloudflaredCalls.length, 2);
+  assert.equal(mock.cloudflaredCalls.length, 1);
 });
 
 void test('applies with --yes without a terminal or prompt and still requires explicit PRD confirmation', async () => {
@@ -447,7 +1069,7 @@ void test('applies with --yes without a terminal or prompt and still requires ex
     }
     const apply = env === 'prd' ? [...args, '--apply', '--confirm-live'] : [...args, '--apply'];
     assert.equal(await runOps(apply, deps), 0, mock.output.join('\n'));
-    assert.equal(mock.cloudflaredCalls.length, 2);
+    assert.equal(mock.cloudflaredCalls.length, 1);
   }
 });
 
@@ -521,7 +1143,7 @@ void test('creates Distro with Staff fields, artwork and revision-checked public
     }
     assert.equal(url.pathname, `/api/internal/variants/${variant}/publication`);
     if (init?.method === 'GET') {
-      return Response.json({ expectedRevision: 2, cmsRevision: 'draft_rev', pending: null });
+      return Response.json({ ...itemPublication, collection: 'distro', availability: 'withheld' });
     }
     assert.equal(headers.get('X-Blackbox-Request'), '1');
     const body = JSON.parse(String(init?.body));
@@ -584,7 +1206,7 @@ void test('creates Distro with Staff fields, artwork and revision-checked public
     `/api/internal/variants/${variant}/publication`,
     `/api/internal/variants/${variant}/publication`,
   ]);
-  assert.equal(mock.cloudflaredCalls.length, requests.length);
+  assert.equal(mock.cloudflaredCalls.length, 1);
   assert.equal(publications.length, 2);
   assert.deepEqual(publications[0], publications[1]);
   assert.match(mock.output.join('\n'), /status completed \(website live\)/);
@@ -636,4 +1258,46 @@ void test('records physical stock with the current revision and keeps retry keys
   assert.match(key ?? '', /^[0-9a-f-]{36}$/);
   assert.ok(key && !mock.output.join('\n').includes(key));
   assert.match(mock.output.join('\n'), /Stock operationId .* status completed \(count count_01J8\)/);
+});
+
+void test('reads the Access token once per invocation and retries a failed read', async () => {
+  let reads = 0;
+  const client = createStaffClient('uat', {
+    cloudflared: async () => {
+      reads += 1;
+      if (reads === 1) throw new Error('slow cloudflared');
+      return token;
+    },
+    fetcher: async () => Response.json([]),
+    wait: async () => {},
+  });
+  await assert.rejects(client.request('/api/internal/variants'), /Access token unavailable/);
+  await client.request('/api/internal/variants');
+  await client.request('/api/internal/variants');
+  assert.equal(reads, 2);
+});
+
+void test('reports the bounded Staff validation reason of a rejected write', async () => {
+  const client = createStaffClient('uat', {
+    cloudflared: async () => token,
+    fetcher: async () =>
+      Response.json(
+        {
+          success: false,
+          type: '/problems/invalid_editorial_save',
+          detail: 'The editorial save is invalid.',
+          error: { message: 'gallery.0.image_alt is required\u202e\u0007' },
+        },
+        { status: 422 },
+      ),
+    wait: async () => {},
+  });
+  await assert.rejects(
+    client.request('/_emdash/api/content/releases/01ABC', { method: 'PUT', retry: false, body: { data: {} } }),
+    (error: Error) =>
+      error.message === 'Staff returned HTTP 422. The editorial save is invalid.; gallery.0.image_alt is required  ',
+  );
+  assert.equal(problemDetail({ type: '/problems/invalid', detail: 'x'.repeat(900) }).length, 500);
+  assert.equal(problemDetail('not an object'), '');
+  assert.equal(problemDetail({ type: 'https://example.com/problem', detail: 'Injected text' }), '');
 });
