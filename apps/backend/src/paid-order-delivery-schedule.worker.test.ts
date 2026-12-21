@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as orderDelivery from './application/commerce/orders';
 import { runPaidOrderDeliverySchedule } from './application/commerce/orders/run-paid-order-delivery-schedule';
 import { productEnvironmentProfiles, type AppBindings } from './platform/env';
 
@@ -9,9 +10,87 @@ const getBooleanValue: NonNullable<AppBindings['FLAGS']>['getBooleanValue'] = ()
 };
 const unavailableFlags = { getBooleanValue } as NonNullable<AppBindings['FLAGS']>;
 
+const scheduledAt = new Date('2026-09-01T10:30:00.000Z');
+const idleAlertSummary: orderDelivery.AvailabilityAlertDrainSummary = {
+  budgetExhausted: false,
+  deliveredCount: 0,
+  droppedCount: 0,
+  expiredCount: 0,
+  leaseLostCount: 0,
+  rescheduledCount: 0,
+  unnamedCount: 0,
+};
+
+afterEach(() => vi.restoreAllMocks());
+
 describe('paid order delivery schedule', () => {
-  it('treats an empty delivery queue as a no-op', async () => {
-    await expect(runPaidOrderDeliverySchedule(env, new Date('2026-09-01T10:30:00.000Z'))).resolves.toEqual([]);
+  it('omits all four completion summaries on an empty tick', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    await expect(runPaidOrderDeliverySchedule(env, scheduledAt)).resolves.toEqual([]);
+
+    expect(info.mock.calls.map(([record]) => record.event)).not.toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^(paid_order_delivery|preorder_estimate_notice|withdrawal_delivery|availability_alert)_schedule_outcome$/,
+        ),
+      ]),
+    );
+  });
+
+  it('logs a withdrawal delivery when one was processed', async () => {
+    vi.spyOn(orderDelivery, 'drainWithdrawalDeliveries').mockResolvedValueOnce(1);
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    await runPaidOrderDeliverySchedule(env, scheduledAt);
+
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'withdrawal_delivery_schedule_outcome',
+        processedCount: 1,
+        status: 'completed',
+      }),
+    );
+  });
+
+  it.each([
+    ['delivery', { deliveredCount: 1 }],
+    ['drop', { droppedCount: 1 }],
+    ['expiration', { expiredCount: 1 }],
+    ['lost lease', { leaseLostCount: 1 }],
+    ['retry', { rescheduledCount: 1 }],
+    ['missing item name', { unnamedCount: 1 }],
+    ['budget exhaustion', { budgetExhausted: true }],
+  ] satisfies [string, Partial<orderDelivery.AvailabilityAlertDrainSummary>][])(
+    'logs an alert summary for %s alone',
+    async (_label, outcome) => {
+      const alertSummary = { ...idleAlertSummary, ...outcome };
+      vi.spyOn(orderDelivery, 'drainDueAvailabilityAlerts').mockResolvedValueOnce(alertSummary);
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      await runPaidOrderDeliverySchedule(env, scheduledAt);
+
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ...alertSummary,
+          event: 'availability_alert_schedule_outcome',
+          status: 'completed',
+        }),
+      );
+    },
+  );
+
+  it('logs a safe error for the failing task and propagates the failure', async () => {
+    const failure = new TypeError('delivery failed for buyer@example.com');
+    vi.spyOn(orderDelivery, 'drainDueAvailabilityAlerts').mockRejectedValueOnce(failure);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(runPaidOrderDeliverySchedule(env, scheduledAt)).rejects.toBe(failure);
+
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'availability_alert_schedule_outcome',
+        safeReason: 'type_error',
+        status: 'failed',
+      }),
+    );
+    expect(JSON.stringify(error.mock.calls)).not.toContain('buyer@example.com');
   });
 
   it.each([
@@ -85,30 +164,34 @@ describe('paid order delivery schedule', () => {
                 }
               : { NATIVE_CHECKOUT_ENABLED: 'false' }),
           },
-          new Date('2026-09-01T10:30:00.000Z'),
+          scheduledAt,
         );
         expect(results).toHaveLength(paidProcessed);
         expect(
           results.every((result) => result.kind === 'delivered' && result.deliveryId.startsWith(`${prefix}-paid-`)),
         ).toBe(true);
-        const paidLog = info.mock.calls.find(([record]) => record.event === 'paid_order_delivery_schedule_outcome')![0];
+        const paidLog = info.mock.calls.find(
+          ([record]) => record.event === 'paid_order_delivery_schedule_outcome',
+        )?.[0];
         const noticeLog = info.mock.calls.find(
           ([record]) => record.event === 'preorder_estimate_notice_schedule_outcome',
-        )![0];
-        expect(paidLog).toMatchObject({
-          processedCount: paidProcessed,
-          deliveredCount: paidProcessed,
-          status: 'completed',
-        });
-        expect(noticeLog).toMatchObject({
-          processedCount: 5 - paidProcessed,
-          deliveredCount: 5 - paidProcessed,
-          status: 'completed',
-        });
+        )?.[0];
+        for (const [log, processedCount] of [
+          [paidLog, paidProcessed],
+          [noticeLog, 5 - paidProcessed],
+        ] as const) {
+          if (processedCount > 0) {
+            expect(log).toMatchObject({ processedCount, deliveredCount: processedCount, status: 'completed' });
+          } else {
+            expect(log).toBeUndefined();
+          }
+        }
         expect(emailRequest).toHaveBeenCalledTimes(productEnvironment === 'LOCAL' ? 0 : 5);
-        expect(info.mock.calls.indexOf(info.mock.calls.find(([record]) => record === paidLog)!)).toBeLessThan(
-          info.mock.calls.indexOf(info.mock.calls.find(([record]) => record === noticeLog)!),
-        );
+        if (paidLog && noticeLog) {
+          expect(info.mock.calls.findIndex(([record]) => record === paidLog)).toBeLessThan(
+            info.mock.calls.findIndex(([record]) => record === noticeLog),
+          );
+        }
         for (const [table, expected] of [
           ['PaidOrderDelivery', paidProcessed],
           ['PreorderEstimateDelivery', 5 - paidProcessed],
@@ -258,13 +341,9 @@ describe('paid order delivery schedule', () => {
       const budgetBefore = await env.COMMERCE_DB.prepare('SELECT * FROM "AvailabilityAlertSendDay" WHERE "day" = ?')
         .bind('2026-09-01')
         .first();
-      await runPaidOrderDeliverySchedule(bindings, new Date('2026-09-01T10:30:00.000Z'), { itemNames });
-      const events = info.mock.calls.map(([record]) => record.event);
-      expect(events.indexOf('availability_alert_schedule_outcome')).toBeGreaterThan(
-        events.indexOf('preorder_estimate_notice_schedule_outcome'),
-      );
+      await runPaidOrderDeliverySchedule(bindings, scheduledAt, { itemNames });
       const outcome = info.mock.calls.find(([record]) => record.event === 'availability_alert_schedule_outcome')![0];
-      expect(outcome).toMatchObject({ status: 'completed' });
+      expect(outcome).toMatchObject({ status: 'completed', expiredCount: 1 });
       expect(JSON.stringify(info.mock.calls)).not.toContain('waiting@example.com');
       const remaining = await env.COMMERCE_DB.prepare('SELECT * FROM "AvailabilityAlert" WHERE "id" = ?')
         .bind(variantId)

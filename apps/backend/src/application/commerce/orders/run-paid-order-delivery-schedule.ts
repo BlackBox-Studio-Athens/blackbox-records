@@ -2,6 +2,7 @@ import {
   drainDueAvailabilityAlerts,
   drainDuePaidOrderDeliveries,
   drainDuePreorderEstimateNotices,
+  drainWithdrawalDeliveries,
   SCHEDULED_DELIVERY_LIMIT,
   type ProcessPaidOrderDeliveryResult,
   type StoreItemNameReader,
@@ -14,10 +15,15 @@ import { D1EmailConsentRepository } from '../../../infrastructure/persistence/d1
 import { D1PaidOrderDeliveryRepository } from '../../../infrastructure/persistence/d1-paid-order-delivery-repository';
 import { D1OrderDispatchRepository } from '../../../infrastructure/persistence/d1-order-dispatch-repository';
 import { D1OrderWithdrawalRepository } from '../../../infrastructure/persistence/d1-order-withdrawal-repository';
-import { drainWithdrawalDeliveries } from './order-withdrawal';
 import { D1PreorderEstimateDeliveryRepository } from '../../../infrastructure/persistence/d1-preorder-estimate-delivery-repository';
 import { createPrismaClient, PrismaOrderStateRepository } from '../../../infrastructure/persistence/prisma';
 import { createEmailRuntimeServices } from '../../../infrastructure/resend';
+
+type ScheduledDeliveryEvent =
+  | 'paid_order_delivery_schedule_outcome'
+  | 'preorder_estimate_notice_schedule_outcome'
+  | 'withdrawal_delivery_schedule_outcome'
+  | 'availability_alert_schedule_outcome';
 
 export async function runPaidOrderDeliverySchedule(
   bindings: AppBindings,
@@ -26,7 +32,7 @@ export async function runPaidOrderDeliverySchedule(
 ): Promise<ProcessPaidOrderDeliveryResult[]> {
   const logger = createBindingLogger(bindings);
   const prisma = createPrismaClient(bindings);
-  let event = 'paid_order_delivery_schedule_outcome';
+  let event: ScheduledDeliveryEvent = 'paid_order_delivery_schedule_outcome';
 
   try {
     // Cleanup must still run when provider credentials are unavailable.
@@ -43,15 +49,17 @@ export async function runPaidOrderDeliverySchedule(
       repository: new D1PaidOrderDeliveryRepository(bindings.COMMERCE_DB),
     });
 
-    logger.info({
-      deliveredCount: countResults(results, 'delivered'),
-      event: 'paid_order_delivery_schedule_outcome',
-      leaseLostCount: countResults(results, 'lease_lost'),
-      needsReviewCount: countResults(results, 'needs_review'),
-      processedCount: results.length,
-      rescheduledCount: countResults(results, 'rescheduled'),
-      status: 'completed',
-    });
+    if (results.length > 0) {
+      logger.info({
+        deliveredCount: countResults(results, 'delivered'),
+        event,
+        leaseLostCount: countResults(results, 'lease_lost'),
+        needsReviewCount: countResults(results, 'needs_review'),
+        processedCount: results.length,
+        rescheduledCount: countResults(results, 'rescheduled'),
+        status: 'completed',
+      });
+    }
 
     event = 'preorder_estimate_notice_schedule_outcome';
     const notices = await drainDuePreorderEstimateNotices({
@@ -62,15 +70,17 @@ export async function runPaidOrderDeliverySchedule(
       provider: emailRuntime.provider,
       repository: new D1PreorderEstimateDeliveryRepository(bindings.COMMERCE_DB),
     });
-    logger.info({
-      deliveredCount: countResults(notices, 'delivered'),
-      event,
-      leaseLostCount: countResults(notices, 'lease_lost'),
-      needsReviewCount: countResults(notices, 'needs_review'),
-      processedCount: notices.length,
-      rescheduledCount: countResults(notices, 'rescheduled'),
-      status: 'completed',
-    });
+    if (notices.length > 0) {
+      logger.info({
+        deliveredCount: countResults(notices, 'delivered'),
+        event,
+        leaseLostCount: countResults(notices, 'lease_lost'),
+        needsReviewCount: countResults(notices, 'needs_review'),
+        processedCount: notices.length,
+        rescheduledCount: countResults(notices, 'rescheduled'),
+        status: 'completed',
+      });
+    }
 
     event = 'withdrawal_delivery_schedule_outcome';
     const withdrawals = await drainWithdrawalDeliveries({
@@ -80,7 +90,7 @@ export async function runPaidOrderDeliverySchedule(
       limit: Math.max(0, SCHEDULED_DELIVERY_LIMIT - results.length - notices.length),
       logger,
     });
-    logger.info({ event, processedCount: withdrawals, status: 'completed' });
+    if (withdrawals > 0) logger.info({ event, processedCount: withdrawals, status: 'completed' });
 
     // Alerts run last and only in the rows order email left, so they never delay it.
     event = 'availability_alert_schedule_outcome';
@@ -98,7 +108,10 @@ export async function runPaidOrderDeliverySchedule(
       provider: emailRuntime.provider,
       repository: new D1AvailabilityAlertRepository(bindings.COMMERCE_DB),
     });
-    logger.info({ ...alerts, event, status: 'completed' });
+    const { budgetExhausted, ...alertCounts } = alerts;
+    if (budgetExhausted || Object.values(alertCounts).some((count) => count > 0)) {
+      logger.info({ ...alerts, event, status: 'completed' });
+    }
 
     return results;
   } catch (error) {

@@ -162,6 +162,7 @@ describe('open pre-order projection push', () => {
   });
 
   it('posts the buyable pre-orders to the private renderer path', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const seeded = await seedStockedPreorder(crypto.randomUUID());
     const fetch = vi.fn(async (_request: Request) => Response.json({ changed: true }));
     try {
@@ -170,83 +171,138 @@ describe('open pre-order projection push', () => {
       const request = fetch.mock.calls[0]![0];
       expect(request.method).toBe('POST');
       expect(new URL(request.url).pathname).toBe('/__publication/preorders');
-      const body = (await request.json()) as { items: { storeItemSlug: string }[] };
+      const body = publicPreorderProjectionSchema.parse(await request.json());
       expect(body.items).toContainEqual({
         storeItemSlug: seeded.storeItemSlug,
         displayPrice: '€28.00',
         shipEstimate: { kind: 'date', date: '2099-12-04' },
       });
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'preorder_projection_push',
+          outcome: 'changed',
+          identity: (await publicPreorderIdentity(body)).slice(0, 12),
+          items: body.items.length,
+        }),
+      );
     } finally {
       await seeded.cleanup();
     }
   });
 
-  it('resolves and logs a redacted event when the renderer cannot be reached', async () => {
+  it('omits success only when the renderer explicitly confirms that the projection did not change', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const fetch = vi.fn(async () => Response.json({ changed: false }));
+    const bindings = { ...env, PRODUCT_ENVIRONMENT: 'LOCAL' as const, PUBLIC_SITE: { fetch } as never };
+
+    await pushPreorderProjection(bindings);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(info).not.toHaveBeenCalled();
+
+    fetch.mockResolvedValueOnce(Response.json({}));
+    await pushPreorderProjection(bindings);
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'preorder_projection_push', outcome: 'unchanged' }),
+    );
+  });
+
+  it.each([
+    [
+      'is unreachable',
+      async () => {
+        throw new Error('connect failed for sk_test_secret buyer@example.com');
+      },
+      'error',
+    ],
+    ['rejects the push', async () => new Response('sk_test_secret buyer@example.com', { status: 503 }), 'error'],
+    ['returns invalid JSON', async () => new Response('sk_test_secret buyer@example.com'), 'syntax_error'],
+  ] as const)('resolves and logs a redacted event when the renderer %s', async (_label, renderer, safeReason) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const fetch = vi.fn(async () => {
-      throw new Error('connect failed for sk_test_secret buyer@example.com');
-    });
+    const fetch = vi.fn(renderer);
     await expect(
       pushPreorderProjection({ ...env, PRODUCT_ENVIRONMENT: 'LOCAL', PUBLIC_SITE: { fetch } as never }),
     ).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledOnce();
     const record = warn.mock.calls[0]![0];
-    expect(record).toMatchObject({ event: 'preorder_projection_push', outcome: 'failed', retryable: true });
+    expect(record).toMatchObject({ event: 'preorder_projection_push', outcome: 'failed', retryable: true, safeReason });
     expect(JSON.stringify(record)).not.toMatch(/sk_test|buyer@/);
   });
 
   it.each([
-    ['reachable', async () => Response.json({ changed: true })],
+    ['changed', async () => Response.json({ changed: true })],
+    ['unchanged', async () => Response.json({ changed: false })],
     [
-      'failing',
+      'failed',
       async () => {
-        throw new Error('renderer unavailable');
+        throw new Error('renderer unavailable for sk_test_secret buyer@example.com');
       },
     ],
-  ])('pushes once after a staff pre-order write, with the same response when the renderer is %s', async (_c, impl) => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const seeded = await seedStockedPreorder(crypto.randomUUID());
-    const fetch = vi.fn(impl);
-    const background: Promise<unknown>[] = [];
-    const executionContext = {
-      waitUntil: (work: Promise<unknown>) => background.push(work),
-      passThroughOnException: () => {},
-      props: {},
-    } as unknown as ExecutionContext;
-    try {
-      const response = await createHttpApp().request(
-        `http://127.0.0.1/api/internal/variants/${seeded.variantId}/stock/preorder`,
-        {
-          method: 'PATCH',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ expectedRevision: 0, shipEstimate: { kind: 'month', month: '2099-11', part: null } }),
-        },
-        {
-          COMMERCE_DB: env.COMMERCE_DB,
-          PRODUCT_ENVIRONMENT: 'LOCAL',
-          LOCAL_OPERATOR_EMAIL: 'operator@example.com',
-          PUBLIC_SITE: { fetch },
-        },
-        executionContext,
-      );
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({
-        stock: { preorder: { shipEstimate: { kind: 'month', month: '2099-11', part: null }, open: true } },
-      });
-      await Promise.all(background);
-      expect(background).toHaveLength(1);
-      expect(fetch).toHaveBeenCalledOnce();
+  ] as const)(
+    'pushes once after a staff pre-order write and preserves its response when the push is %s',
+    async (outcome, impl) => {
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const seeded = await seedStockedPreorder(crypto.randomUUID());
+      const fetch = vi.fn(impl);
+      const background: Promise<unknown>[] = [];
+      const executionContext = {
+        waitUntil: (work: Promise<unknown>) => background.push(work),
+        passThroughOnException: () => {},
+        props: {},
+      } as unknown as ExecutionContext;
+      try {
+        const response = await createHttpApp().request(
+          `http://127.0.0.1/api/internal/variants/${seeded.variantId}/stock/preorder`,
+          {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              expectedRevision: 0,
+              shipEstimate: { kind: 'month', month: '2099-11', part: null },
+            }),
+          },
+          {
+            COMMERCE_DB: env.COMMERCE_DB,
+            PRODUCT_ENVIRONMENT: 'LOCAL',
+            LOCAL_OPERATOR_EMAIL: 'operator@example.com',
+            PUBLIC_SITE: { fetch },
+          },
+          executionContext,
+        );
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({
+          stock: { preorder: { shipEstimate: { kind: 'month', month: '2099-11', part: null }, open: true } },
+        });
+        await Promise.all(background);
+        expect(background).toHaveLength(1);
+        expect(fetch).toHaveBeenCalledOnce();
+        const requestId = response.headers.get('x-request-id');
+        expect(requestId).toBeTruthy();
+        const pushInfo = info.mock.calls
+          .map(([record]) => record)
+          .filter((record) => record.event === 'preorder_projection_push');
+        const pushWarnings = warn.mock.calls
+          .map(([record]) => record)
+          .filter((record) => record.event === 'preorder_projection_push');
+        expect(pushInfo).toEqual(outcome === 'changed' ? [expect.objectContaining({ outcome, requestId })] : []);
+        expect(pushWarnings).toEqual(
+          outcome === 'failed'
+            ? [expect.objectContaining({ outcome, requestId, retryable: true, safeReason: 'error' })]
+            : [],
+        );
+        expect(JSON.stringify(pushWarnings)).not.toMatch(/sk_test|buyer@/);
 
-      // A read is not a write and pushes nothing.
-      await createHttpApp().request(
-        `http://127.0.0.1/api/internal/variants/${seeded.variantId}/stock`,
-        undefined,
-        { COMMERCE_DB: env.COMMERCE_DB, PRODUCT_ENVIRONMENT: 'LOCAL', LOCAL_OPERATOR_EMAIL: 'operator@example.com' },
-        executionContext,
-      );
-      expect(background).toHaveLength(1);
-    } finally {
-      await seeded.cleanup();
-    }
-  });
+        // A read is not a write and pushes nothing.
+        await createHttpApp().request(
+          `http://127.0.0.1/api/internal/variants/${seeded.variantId}/stock`,
+          undefined,
+          { COMMERCE_DB: env.COMMERCE_DB, PRODUCT_ENVIRONMENT: 'LOCAL', LOCAL_OPERATOR_EMAIL: 'operator@example.com' },
+          executionContext,
+        );
+        expect(background).toHaveLength(1);
+      } finally {
+        await seeded.cleanup();
+      }
+    },
+  );
 });

@@ -39,12 +39,14 @@ export async function pushPreorderProjection(
         signal: AbortSignal.timeout(10000),
       }),
     );
-    const result = response.ok ? ((await response.json()) as { changed?: boolean }) : null;
+    const result: unknown = response.ok ? await response.json() : null;
     if (!response.ok) await response.body?.cancel();
     if (!result) throw new Error('Pre-order projection push rejected.');
+    const changed = typeof result === 'object' && 'changed' in result ? result.changed : undefined;
+    if (changed === false) return;
     logger.info({
       event: 'preorder_projection_push',
-      outcome: result.changed ? 'changed' : 'unchanged',
+      outcome: changed ? 'changed' : 'unchanged',
       identity: identity.slice(0, 12),
       items: projection.items.length,
     });
