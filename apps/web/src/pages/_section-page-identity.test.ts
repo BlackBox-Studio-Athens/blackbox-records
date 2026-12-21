@@ -42,6 +42,17 @@ describe('section page identity', () => {
     );
   });
 
+  it('describes the Artists and Releases indexes with the label identity, as About does', () => {
+    for (const page of [source('./artists/index.astro'), source('./releases/index.astro')]) {
+      expect(page).toContain("import { getLabelSettings } from '@/lib/site-data';");
+      expect(page).toMatch(
+        /pageDescription=\{`[^`]*\$\{labelSettings\.label_name\}, the independent record label in \$\{labelSettings\.location\.locality\}, \$\{labelSettings\.location\.country\}\.[^`]+`\}/,
+      );
+    }
+    expect(source('./artists/index.astro')).not.toContain('pageDescription="Artists roster."');
+    expect(source('./releases/index.astro')).not.toContain('pageDescription="Releases and label catalog."');
+  });
+
   it('prevents custom title rules from owning shared typography', () => {
     expect(cssRule('.services-page-intro__title')).not.toMatch(
       /(?:font-family|font-size|line-height|letter-spacing|text-wrap|overflow-wrap)\s*:/,

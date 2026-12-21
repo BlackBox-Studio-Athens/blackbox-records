@@ -8,8 +8,13 @@ import { getReleaseCommerceLink, getReleasePresentationEntry } from '@/component
 import { listArtistProfiles, listReleaseCatalog, mapArtistProfilesById } from '@/lib/catalog-data';
 import ReleaseShowLine from '@/components/shows/ReleaseShowLine.astro';
 import { getUpcomingLiveShows, type LiveShow } from '@/lib/live-show';
+import { getLabelSettings } from '@/lib/site-data';
 
-const [artistProfiles, releaseCatalogEntries] = await Promise.all([listArtistProfiles(), listReleaseCatalog()]);
+const [artistProfiles, releaseCatalogEntries, labelSettings] = await Promise.all([
+  listArtistProfiles(),
+  listReleaseCatalog(),
+  getLabelSettings(),
+]);
 const artistProfileById = mapArtistProfilesById(artistProfiles);
 // Each linked Release mentions its soonest upcoming release show.
 const releaseShows = new Map<string, LiveShow>();
@@ -27,7 +32,10 @@ const { principal, remainder } = selectReleaseMerchandisingEntries(
 );
 ---
 
-<SiteLayout pageTitle="Releases" pageDescription="Releases and label catalog.">
+<SiteLayout
+  pageTitle="Releases"
+  pageDescription={`Albums and co-releases from ${labelSettings.label_name}, the independent record label in ${labelSettings.location.locality}, ${labelSettings.location.country}. Explore each release and find the records in the store.`}
+>
   <h1 class="sr-only">Releases</h1>
   {releaseCatalogEntries.length > 0 && (
     <div id="releases-merchandising" class="layout-container releases-page-showcase-container">

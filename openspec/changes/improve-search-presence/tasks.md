@@ -82,3 +82,13 @@ Tags: `[Claude]` owns UI/performance implementation and UI tests; `[SOL A]` and 
   - Release 627 (`0888a906`) passed the full UAT gate and PRD promotion. Fifteen bounded production HTTP checks, direct/client browser metadata parity, and the separately published two-link article correction passed. Google rendered the live preorder product and detected six valid items; its displayed HTML confirms the canonical, factual Product offer and `GR` country. The additional Google homepage test has no captured result because browser control repeatedly timed out. This is sampled rendered acceptance, not index inclusion or ranking proof. See [release evidence](release-20261022.md).
 - [x] 9.4 [Coordinator/Owner] Account for owned-profile links, secondary-domain intent/access, Google eligibility, image quota and retired GitHub removal; prepare concrete required actions and do not claim provider-pending or owner-dependent work complete.
   - [Provider actions](provider-actions.md) records exact targets, current evidence and completion gates. This completes action accounting only: profile edits, business eligibility, DNS decisions, external outreach and search removal are not marked complete.
+
+## 10. December 21: two-month search review
+
+Evidence: [review report](../../../.codex-artifacts/traffic-review-20261221/report.md) (Search Console, Cloudflare analytics and a crawl of the 124 sitemap URLs).
+
+- [x] 10.1 [Claude] Replace the placeholder descriptions of the Artists ("Artists roster.") and Releases ("Releases and label catalog.") indexes with factual descriptions built from label settings, as About does; keep titles, H1s and visible copy. See [validation](validation.md#december-21-search-review).
+- [ ] 10.2 [Owner] Rename the Caregivers article slug `lorem-ipsum` to `caregivers` through Content Publication; then add a permanent redirect from `/news/lorem-ipsum/`.
+- [x] 10.3 [Claude] Use the owner's chosen spelling "BlackBox Records" (December 21) in code: the site title suffix, `og:site_name`, the share-image alt text, the web manifest, both favicon labels, the 404 page and the Local content seed.
+- [ ] 10.4 [Owner] Expand each artist page (bio, members, discography links, official profile links) through the CMS; this extends 4.3.
+- [ ] 10.5 [Owner] Change the CMS label settings `label_name` and the About story text from "Blackbox Records" to "BlackBox Records", and publish them in UAT and then PRD. These drive the Organization and Product structured data and every page description that names the label.

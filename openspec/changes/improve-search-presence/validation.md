@@ -143,3 +143,19 @@ The accepted PRD Buying & delivery wording and the [live purchase page](https://
 - The withdrawal exception applies to recordings supplied sealed and then unsealed, not recordings supplied without a seal. Faulty, damaged and incorrect goods retain separate rights and the seller bears covered remedy costs. Do not simplify these exceptions into an unconditional all-item return promise.
 
 The repository has no `docs/shipping` file or matching shipping document under `docs`; the referenced shipping contract is the baseline spec linked above. No delivery-speed estimate, flat rate replacing the quantity bands, or return fee was invented. [Live terms receipt](../../../.codex-artifacts/owner-setup/live-purchase-terms.txt). The privacy wording was handled separately under `add-site-analytics` with explicit draft and publication approvals; no launch or checkout control was changed.
+
+## December 21 search review
+
+Search Console (Oct 12 – Dec 19): 70 clicks, 778 impressions, 9.0% CTR, average position 8.7; 115 pages indexed. Its one 5xx page is the bare root of `images.blackboxrecordsathens.com`. Nine sitemap pages are "discovered, not indexed", including `/releases/` and `/releases/anarchotribal/`; requesting indexing is an owner action. Product snippets: 5 clicks, 54 impressions. This review counts as one owner monthly check for task 4.5 without closing that recurring task. Full evidence: [report](../../../.codex-artifacts/traffic-review-20261221/report.md).
+
+Task 10.1 changed `apps/web/src/pages/artists/index.astro` and `apps/web/src/pages/releases/index.astro`, and added one assertion block to `apps/web/src/pages/_section-page-identity.test.ts`.
+
+- `vitest run --config vitest.modules.config.ts --project web-pages src/pages/_section-page-identity.test.ts src/pages/_site-favicon.test.ts`: 2 files, 12 tests passed.
+- `pnpm test apps/web/src/pages/_section-page-identity.test.ts` ran the whole `web-pages` project: 86 passed, 1 failed. The failure was `_site-favicon.test.ts`, which timed out at 5 s while it scanned source. It passed on its own in the run above.
+- Local Astro dev render (`127.0.0.1:4329/blackbox-records/`): Artists and Releases show the new `<meta name="description">`; About is unchanged.
+
+Task 10.3 changed `apps/web/src/platform/config/site.ts`, `apps/web/public/manifest.webmanifest`, `apps/web/public/favicon.svg`, `apps/staff/public/favicon.svg`, `apps/web/src/pages/404.astro`, the noindex `_demo/header-type-studies.astro` and the Local seed files `content/settings/site.json` and `content/about/site.json`. Hosted label settings and About text come from the accepted CMS snapshot, so task 10.5 remains. Archived evidence, generated API files, all-caps strings and test fixtures that pass the name in as an argument were left unchanged.
+
+- `vitest run --config vitest.modules.config.ts` in `apps/web` (whole web module): 173 files, 1,445 tests passed.
+
+Not run: `pnpm validate` on the final tree (whole-project runs need a maintainer grant), commit, UAT release and hosted checks. The working tree also holds unrelated uncommitted changes from other work.
