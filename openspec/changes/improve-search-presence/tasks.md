@@ -92,3 +92,4 @@ Evidence: [review report](../../../.codex-artifacts/traffic-review-20261221/repo
 - [x] 10.3 [Claude] Use the owner's chosen spelling "BlackBox Records" (December 21) in code: the site title suffix, `og:site_name`, the share-image alt text, the web manifest, both favicon labels, the 404 page and the Local content seed.
 - [ ] 10.4 [Owner] Expand each artist page (bio, members, discography links, official profile links) through the CMS; this extends 4.3.
 - [ ] 10.5 [Owner] Change the CMS label settings `label_name` and the About story text from "Blackbox Records" to "BlackBox Records", and publish them in UAT and then PRD. These drive the Organization and Product structured data and every page description that names the label.
+- [x] 10.6 [Claude] Request indexing in Search Console URL Inspection for the nine "discovered, not indexed" sitemap pages (owner approval December 21). See [validation](validation.md#december-21-search-review).
