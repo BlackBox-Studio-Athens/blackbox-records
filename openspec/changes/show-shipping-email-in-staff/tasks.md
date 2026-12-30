@@ -18,4 +18,4 @@
 - [x] 3.1 Pass the focused backend, Staff and browser checks and `pnpm validate`
 - [x] 3.2 Complete the Astra review
 - [x] 3.3 Release to UAT and check a preview, a sent copy and a correction with a disposable order
-- [ ] 3.4 Release to PRD after the owner's approval
+- [x] 3.4 Release to PRD after the owner's approval
