@@ -2,6 +2,7 @@ import {
   createPaidOrderDeliveryId,
   type OrderDispatch,
   type OrderDispatchRepository,
+  type SavedShippingEmail,
 } from '../../domain/commerce/repositories/spi';
 
 export class D1OrderDispatchRepository implements OrderDispatchRepository {
@@ -92,8 +93,142 @@ export class D1OrderDispatchRepository implements OrderDispatchRepository {
           )
           .bind(createPaidOrderDeliveryId(input.orderId, 'shopper_shipping'), input.orderId, at, at, at, input.orderId),
       );
+      if (input.shippingEmail) {
+        // Only this mark may write the copy, and only while no attempt is sending the earlier one.
+        statements.push(
+          this.db
+            .prepare(
+              `INSERT INTO "OrderShippingEmail" ("id", "orderId", "sequence", "kind", "recipient", "subject", "html", "text", "createdAt", "createdBy")
+             SELECT ?, ?, 1, 'shopper_shipping', ?, ?, ?, ?, ?, ?
+             WHERE EXISTS (SELECT 1 FROM "OrderDispatch" WHERE "orderId" = ? AND "shippedAt" = ? AND "updatedBy" = ?)
+               AND EXISTS (SELECT 1 FROM "PaidOrderDelivery" WHERE "orderId" = ? AND "kind" = 'shopper_shipping' AND "status" = 'pending'
+                 AND ("leaseUntil" IS NULL OR "leaseUntil" <= ?))
+             ON CONFLICT ("orderId", "sequence") DO UPDATE SET
+               "recipient" = excluded."recipient", "subject" = excluded."subject", "html" = excluded."html",
+               "text" = excluded."text", "createdAt" = excluded."createdAt", "createdBy" = excluded."createdBy"
+             WHERE "OrderShippingEmail"."sentAt" IS NULL`,
+            )
+            .bind(
+              crypto.randomUUID(),
+              input.orderId,
+              input.shippingEmail.recipient,
+              input.shippingEmail.subject,
+              input.shippingEmail.html,
+              input.shippingEmail.text,
+              at,
+              input.operatorEmail,
+              input.orderId,
+              at,
+              input.operatorEmail,
+              input.orderId,
+              at,
+            ),
+        );
+      }
     }
     const [result] = await this.db.batch(statements);
     return result!.results.length === 1 ? 'updated' : 'conflict';
+  }
+
+  public async correct(input: Parameters<OrderDispatchRepository['correct']>[0]): Promise<'updated' | 'conflict'> {
+    const at = input.at.toISOString();
+    const { email, orderId } = input;
+    const [result] = await this.db.batch([
+      this.db
+        .prepare(
+          `UPDATE "OrderDispatch"
+         SET "lockerUsedId" = ?, "lockerUsedName" = ?, "parcelNumbers" = ?, "updatedAt" = ?, "updatedBy" = ?
+         WHERE "orderId" = ? AND "shippedAt" IS NOT NULL AND "updatedAt" = ? AND "updatedAt" <> ?
+           AND EXISTS (SELECT 1 FROM "PaidOrderDelivery" WHERE "orderId" = ? AND "kind" = 'shopper_shipping' AND "status" = 'delivered')
+           AND NOT EXISTS (SELECT 1 FROM "PaidOrderDelivery" WHERE "orderId" = ? AND "kind" = 'shopper_shipping_correction' AND "status" = 'pending')
+           AND (SELECT "updatedAt" FROM "PaidOrderDelivery" WHERE "orderId" = ? AND "kind" = 'shopper_shipping_correction') IS ?
+         RETURNING "orderId"`,
+        )
+        .bind(
+          input.lockerUsed?.lockerId ?? null,
+          input.lockerUsed?.name ?? null,
+          JSON.stringify(input.parcelNumbers),
+          at,
+          input.operatorEmail,
+          orderId,
+          input.expectedUpdatedAt,
+          at,
+          orderId,
+          orderId,
+          orderId,
+          input.expectedCorrectionAt,
+        ),
+      // One delivery row carries the latest correction; each message keeps its own saved copy below.
+      this.db
+        .prepare(
+          `INSERT INTO "PaidOrderDelivery" ("id", "orderId", "kind", "status", "nextAttemptAt", "createdAt", "updatedAt")
+         SELECT ?, ?, 'shopper_shipping_correction', 'pending', ?, ?, ? WHERE changes() = 1
+         ON CONFLICT ("orderId", "kind") DO UPDATE SET
+           "status" = 'pending', "attemptCount" = 0, "nextAttemptAt" = excluded."nextAttemptAt", "leaseUntil" = NULL,
+           "providerMessageId" = NULL, "safeReason" = NULL, "deliveredAt" = NULL, "needsReviewAt" = NULL,
+           "createdAt" = excluded."createdAt", "updatedAt" = excluded."updatedAt"`,
+        )
+        .bind(createPaidOrderDeliveryId(orderId, 'shopper_shipping_correction'), orderId, at, at, at),
+      this.db
+        .prepare(
+          `INSERT INTO "OrderShippingEmail" ("id", "orderId", "sequence", "kind", "recipient", "subject", "html", "text", "createdAt", "createdBy")
+         SELECT ?, ?, (SELECT MAX(1, COALESCE(MAX("sequence"), 0)) + 1 FROM "OrderShippingEmail" WHERE "orderId" = ?),
+           'shopper_shipping_correction', ?, ?, ?, ?, ?, ? WHERE changes() = 1`,
+        )
+        .bind(
+          crypto.randomUUID(),
+          orderId,
+          orderId,
+          email.recipient,
+          email.subject,
+          email.html,
+          email.text,
+          at,
+          input.operatorEmail,
+        ),
+    ]);
+    return result!.results.length === 1 ? 'updated' : 'conflict';
+  }
+
+  public async retryCorrection({
+    orderId,
+    expectedUpdatedAt,
+    expectedCorrectionAt,
+    uncertain,
+    at,
+  }: Parameters<OrderDispatchRepository['retryCorrection']>[0]): Promise<'updated' | 'conflict'> {
+    const now = at.toISOString();
+    const result = await this.db
+      .prepare(
+        `UPDATE "PaidOrderDelivery" SET "status" = 'pending', "attemptCount" = ?, "nextAttemptAt" = ?, "leaseUntil" = NULL,
+         "safeReason" = CASE WHEN ? THEN 'provider_outcome_unknown' END, "needsReviewAt" = NULL, "createdAt" = CASE WHEN ? THEN "createdAt" ELSE ? END, "updatedAt" = ?
+       WHERE "orderId" = ? AND "kind" = 'shopper_shipping_correction' AND "status" = 'needs_review' AND "updatedAt" = ?
+         AND EXISTS (SELECT 1 FROM "OrderDispatch" WHERE "orderId" = ? AND "shippedAt" IS NOT NULL AND "updatedAt" = ?)`,
+      )
+      .bind(
+        uncertain ? 1 : 0,
+        now,
+        uncertain ? 1 : 0,
+        uncertain ? 1 : 0,
+        now,
+        now,
+        orderId,
+        expectedCorrectionAt,
+        orderId,
+        expectedUpdatedAt,
+      )
+      .run();
+    return Number(result.meta.changes ?? 0) === 1 ? 'updated' : 'conflict';
+  }
+
+  public async listShippingEmails(orderId: string): Promise<SavedShippingEmail[]> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT "id", "kind", "recipient", "subject", "html", "text", "createdAt", "createdBy", "sentAt"
+       FROM "OrderShippingEmail" WHERE "orderId" = ? ORDER BY "sequence"`,
+      )
+      .bind(orderId)
+      .all<SavedShippingEmail>();
+    return results;
   }
 }

@@ -10,6 +10,7 @@ import { chromium, firefox } from 'playwright';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { exampleOrder } from '../apps/staff/src/components/orders/order-fixtures.test-support.ts';
+import { buildPaidOrderShippingEmail } from '../apps/backend/src/application/email/paid-order-templates.ts';
 import { previewPolicy } from '../apps/backend/src/cms/preview-policy.ts';
 import { guardScript } from './feedback-guard.mjs';
 
@@ -277,6 +278,7 @@ const state = {
   dispatchFailure: false,
   dispatchDelay: 0,
   dispatchWrites: [],
+  corrections: [],
   lastWrite: null,
   publicTitle: artist.title,
   previewRequests: [],
@@ -333,6 +335,47 @@ const previewBridge =
 const previewScrollRuntime = ts.transpileModule(await readFile('apps/web/src/platform/lib/lenis-scroll.ts', 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
+/** The real shipping template with fixture facts, so Staff checks the wording customers get. */
+function fixtureShippingEmail(order, facts, correction) {
+  const { subject, html } = buildPaidOrderShippingEmail({
+    brand: {
+      homeUrl: 'https://blackboxrecordsathens.com/',
+      logoUrl: 'https://blackboxrecordsathens.com/assets/images/brand/logo-horizontal.png',
+    },
+    order: {
+      orderReference: order.orderReference ?? 'BBR-EXAMPLE',
+      shippingLocker: order.fulfillment.shippingLocker,
+      lockerUsed: facts.lockerUsed ?? null,
+      parcelNumbers: facts.parcelNumbers ?? [],
+      lockerChangeReason: facts.lockerChangeReason,
+      staffNote: facts.note,
+      correction,
+    },
+    replyToEmail: 'support@example.invalid',
+  });
+  return { recipient: order.fulfillment.shopperContact.email, subject, html };
+}
+const correctionOf = (order, facts) => ({
+  locker: order.dispatch.lockerUsed?.lockerId !== facts.lockerUsed?.lockerId,
+  parcels: order.dispatch.parcelNumbers.join() !== (facts.parcelNumbers ?? []).join(),
+});
+const fixtureShippingEmails = new Map();
+function saveFixtureShippingEmail(order, kind, email) {
+  const at = new Date().toISOString();
+  const saved = fixtureShippingEmails.get(order) ?? [];
+  fixtureShippingEmails.set(order, [
+    ...saved,
+    {
+      id: `${kind}-${saved.length}`,
+      kind,
+      ...email,
+      createdAt: at,
+      createdBy: 'fixture@example.invalid',
+      sentAt: at,
+      status: 'sent',
+    },
+  ]);
+}
 const fixtureOrders = Array.from({ length: 51 }, (_, index) => ({
   ...structuredClone(exampleOrder),
   orderReference: `ORDER-${String(index).padStart(3, '0')}`,
@@ -737,8 +780,33 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname.startsWith('/api/internal/orders/checkout-sessions/')) {
       if (state.orderDenied) return json({ error: 'Unauthorized', code: 'unauthorized' }, 403);
-      if (url.pathname.endsWith('/dispatch') && req.method === 'PUT') {
-        const order = fixtureOrders.find((order) => order.checkoutSessionId === url.pathname.split('/').at(-2));
+      const [session, ...action] = url.pathname.split('/checkout-sessions/')[1].split('/');
+      const order = fixtureOrders.find((order) => order.checkoutSessionId === session);
+      if (action.join('/') === 'shipping-emails') return json(fixtureShippingEmails.get(order) ?? []);
+      if (action.join('/') === 'shipping-email/preview')
+        return json(fixtureShippingEmail(order, body, body.correction ? correctionOf(order, body) : undefined));
+      if (action.join('/') === 'shipping-email/corrections') {
+        state.corrections.push(body);
+        if (body.expectedUpdatedAt !== order.dispatch.updatedAt) return fail(409);
+        saveFixtureShippingEmail(
+          order,
+          'shopper_shipping_correction',
+          fixtureShippingEmail(order, body, correctionOf(order, body)),
+        );
+        const at = new Date().toISOString();
+        order.dispatch = {
+          ...order.dispatch,
+          lockerUsed: body.lockerUsed ?? null,
+          parcelNumbers: body.parcelNumbers ?? [],
+          updatedAt: at,
+        };
+        order.deliveries = [
+          ...order.deliveries.filter(({ kind }) => kind !== 'shopper_shipping_correction'),
+          { ...structuredClone(exampleOrder.deliveries[0]), kind: 'shopper_shipping_correction', deliveredAt: at },
+        ];
+        return json(order);
+      }
+      if (action[0] === 'dispatch' && req.method === 'PUT') {
         state.dispatchWrites.push(body);
         await new Promise((resolve) => setTimeout(resolve, state.dispatchDelay));
         if (state.dispatchFailure) return fail(503);
@@ -752,7 +820,16 @@ const server = createServer(async (req, res) => {
           updatedBy: 'fixture@example.invalid',
           shippingEmailSuppressed:
             order.dispatch.shippingEmailSuppressed || (body.shipped && body.sendShippingEmail === false && !existing),
+          lockerUsed: body.shipped ? (body.lockerUsed ?? null) : order.dispatch.lockerUsed,
+          parcelNumbers: body.shipped ? (body.parcelNumbers ?? []) : order.dispatch.parcelNumbers,
         };
+        const pending = order.deliveries.some(
+          ({ kind, status }) => kind === 'shopper_shipping' && status === 'pending',
+        );
+        if (body.shipped && !order.dispatch.shippingEmailSuppressed && (!existing || pending)) {
+          fixtureShippingEmails.delete(order);
+          saveFixtureShippingEmail(order, 'shopper_shipping', fixtureShippingEmail(order, body));
+        }
         if (body.shipped && !order.dispatch.shippingEmailSuppressed && !existing) {
           order.deliveries.push({
             ...structuredClone(exampleOrder.deliveries[0]),
@@ -767,7 +844,7 @@ const server = createServer(async (req, res) => {
         }
         return json(order);
       }
-      return json(fixtureOrders.find((order) => order.checkoutSessionId === url.pathname.split('/').at(-1)));
+      return json(order);
     }
     if (url.pathname === '/_emdash/api/blackbox/inventory-artwork') {
       return ok({
@@ -1311,6 +1388,76 @@ await new Promise((resolve) =>
   ),
 );
 const origin = `http://127.0.0.1:${server.address().port}`;
+async function reviewAndSend(page) {
+  await page.getByRole('button', { name: 'Review email', exact: true }).click();
+  await page.getByRole('button', { name: 'Mark shipped and send', exact: true }).click();
+}
+/** A full locker: staff check the email, send it, read the sent copy and correct a wrong parcel number once. */
+async function checkCorrection(page, index, width) {
+  const order = fixtureOrders[index];
+  const used = { lockerId: '12868', name: 'BOX NOW STORE - Εμπεδοκλέους (Παγκράτι)' };
+  // Staff's map is a BOX NOW page; the undone mark supplies the changed locker instead.
+  order.dispatch = { ...order.dispatch, lockerUsed: used, parcelNumbers: [] };
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const shot = async (step) => {
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      true,
+      `No horizontal overflow at ${width}px: ${step}`,
+    );
+    // The shell scrolls inside itself, so a tall window shows the whole step.
+    await page.setViewportSize({ width, height: 2400 });
+    await page
+      .locator('.order-dispatch')
+      .screenshot({ path: resolve(artifacts, `orders-shipping-${step}-${width}.png`) });
+  };
+  const email = (at = 0) => page.locator('.order-email iframe').nth(at).contentFrame();
+  const writes = state.dispatchWrites.length;
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto(`${origin}/orders/?checkoutSessionId=cs_test_${index}`, { waitUntil: 'domcontentloaded' });
+  await page.getByLabel('Why a different locker?').waitFor();
+  await page.getByLabel('BOX NOW parcel number').fill('1234567890');
+  await page.getByLabel('Note to the customer (optional)').fill('Sorry for the change! <b>Five</b> minutes away.');
+  await shot('form');
+  await button('Review email').click();
+  await page.getByRole('heading', { name: 'Check the email, then send' }).waitFor();
+  await email().getByText('was full, so we sent your parcel to the one above.').waitFor();
+  await email().getByText('<b>Five</b> minutes away.').waitFor();
+  assert.equal(state.dispatchWrites.length, writes, 'A preview records nothing');
+  await page.waitForFunction(() => {
+    const frame = document.querySelector('.order-email iframe');
+    return frame.contentDocument.documentElement.scrollHeight - frame.clientHeight <= 1;
+  });
+  await shot('review');
+  await button('Back to edit').click();
+  assert.equal(await page.getByLabel('BOX NOW parcel number').inputValue(), '1234567890', 'Back keeps the entries');
+  await reviewAndSend(page);
+  await button('View email').waitFor();
+  assert.equal(await button('Send correction').count(), 0, 'An unsent email is not corrected');
+  assert.equal(state.dispatchWrites.at(-1).lockerChangeReason, 'locker_full');
+  Object.assign(
+    order.deliveries.find(({ kind }) => kind === 'shopper_shipping'),
+    { status: 'delivered', nextAttemptAt: null, deliveredAt: new Date().toISOString() },
+  );
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await button('View sent email').click();
+  await email().getByText('was full, so we sent your parcel to the one above.').waitFor();
+  await shot('sent');
+  await button('Send correction').click();
+  await button('Review email').click();
+  await page.getByRole('alert').filter({ hasText: 'Change the locker or parcel number, or add a note.' }).waitFor();
+  await page.getByLabel('BOX NOW parcel number').fill('1234567809');
+  await button('Review email').click();
+  await page.getByRole('heading', { name: 'Check the correction, then send' }).waitFor();
+  await email().getByText('We have corrected the parcel number.').waitFor();
+  await shot('correction');
+  const corrections = state.corrections.length;
+  await button('Send correction').dblclick();
+  await button('View sent emails').click();
+  await email(1).getByText('Your order has been shipped').waitFor();
+  assert.equal(await page.locator('.order-email').count(), 2, 'The first email stays beside the correction');
+  assert.equal(state.corrections.length, corrections + 1, 'A double click sends one correction');
+}
 if (process.argv.includes('--serve')) console.log(`Local CMS fixtures: ${origin}/content/`);
 else if (process.argv.includes('--orders-shipping')) {
   const browser = withOpenEditorCards(await browserType.launch());
@@ -1326,8 +1473,11 @@ else if (process.argv.includes('--orders-shipping')) {
       await page.goto(`${origin}/orders/?checkoutSessionId=cs_test_${index}`, { waitUntil: 'domcontentloaded' });
       const choice = page.getByRole('checkbox', { name: 'Send shipping email', exact: true });
       const mark = page.getByRole('button', { name: 'Mark shipped', exact: true });
+      const review = page.getByRole('button', { name: 'Review email', exact: true });
       await choice.waitFor();
       assert.equal(await choice.isChecked(), true, 'A newly opened order defaults to email');
+      assert.equal(await review.count(), 1, 'With an email, the first step is to check it');
+      assert.equal(await mark.count(), 0, 'Nothing is sent before staff check the email');
       const label = await choice.locator('..').boundingBox();
       assert.ok(
         label && label.height >= 44 && label.x >= 0 && label.x + label.width <= width,
@@ -1353,12 +1503,11 @@ else if (process.argv.includes('--orders-shipping')) {
       assert.equal(await choice.isChecked(), false, 'Automatic refresh preserves the choice');
       state.dispatchFailure = true;
       await mark.click();
-      await page.getByRole('status').filter({ hasText: 'Orders could not be read.' }).waitFor();
+      await page.getByRole('alert').filter({ hasText: 'Orders could not be read.' }).waitFor();
       assert.equal(await choice.isChecked(), false, 'Submission failure preserves the choice');
       state.dispatchFailure = false;
       state.dispatchDelay = 500;
       await mark.click();
-      assert.equal(await choice.isDisabled(), true);
       assert.equal(await page.getByRole('button', { name: 'Saving…', exact: true }).isDisabled(), true);
       await page.getByRole('status').filter({ hasText: 'Marked shipped without queuing a shipping email.' }).waitFor();
       state.dispatchDelay = 0;
@@ -1368,6 +1517,7 @@ else if (process.argv.includes('--orders-shipping')) {
         false,
       );
       await page.getByText('Shipping email skipped', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Send correction', exact: true }).count(), 0);
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.getByText('Shipping email skipped', { exact: true }).waitFor();
       const undo = page.getByRole('button', { name: 'Mark not shipped', exact: true });
@@ -1398,17 +1548,18 @@ else if (process.argv.includes('--orders-shipping')) {
     const box = await choice.locator('..').boundingBox();
     assert.ok(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= 1280, 'Reachable checkbox label');
     await page.screenshot({ path: resolve(artifacts, 'orders-shipping-choice-1280.png'), fullPage: true });
-    await page.getByRole('button', { name: 'Mark shipped', exact: true }).click();
+    await reviewAndSend(page);
     await page.getByText('Email pending', { exact: true }).first().waitFor();
     assert.equal(state.dispatchWrites.at(-1).sendShippingEmail, true);
     assert.equal(fixtureOrders[11].deliveries.filter((delivery) => delivery.kind === 'shopper_shipping').length, 1);
     await page.getByRole('button', { name: 'Mark not shipped', exact: true }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Mark not shipped', exact: true }).click();
-    await page.getByRole('button', { name: 'Mark shipped', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Review email', exact: true }).waitFor();
     assert.equal(await choice.count(), 0, 'An existing email keeps its outcome after undo');
-    await page.getByRole('button', { name: 'Mark shipped', exact: true }).click();
+    await reviewAndSend(page);
     await page.getByRole('button', { name: 'Mark not shipped', exact: true }).waitFor();
     assert.equal(fixtureOrders[11].deliveries.filter((delivery) => delivery.kind === 'shopper_shipping').length, 1);
+    for (const [index, width] of [320, 390, 1280].entries()) await checkCorrection(page, index + 20, width);
     assert.deepEqual(errors, []);
     await writeFile(
       resolve(artifacts, 'orders-shipping-summary.json'),
@@ -1419,13 +1570,14 @@ else if (process.argv.includes('--orders-shipping')) {
           widths: [320, 390, 1280],
           realProviderCalls: 0,
           dispatchWrites: state.dispatchWrites.length,
+          corrections: state.corrections.length,
         },
         null,
         2,
       ),
     );
     console.log(
-      'PASS: shipping-email choice, refresh/failure retention, undo/re-mark, default reset, keyboard and 320/390/1280px layout. Fixture email only.',
+      'PASS: shipping-email choice, review, sent copy, correction, refresh/failure retention, undo/re-mark, default reset, keyboard and 320/390/1280px layout. Fixture email only.',
     );
   } finally {
     await browser.close();

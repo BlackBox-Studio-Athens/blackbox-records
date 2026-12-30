@@ -116,6 +116,29 @@ describe('paid-order email notifications', () => {
     },
   );
 
+  it('explains a changed locker, escapes the staff note and names what a correction changes', () => {
+    const chosen = { lockerId: '867', name: 'Fryni', postalCode: null };
+    const used = { lockerId: '12868', name: 'Empedokleous' };
+    const build = (facts: Partial<Parameters<typeof buildPaidOrderShippingEmail>[0]['order']>) =>
+      buildPaidOrderShippingEmail({
+        brand: { homeUrl: sandboxConfig.emailBrandHomeUrl, logoUrl: sandboxConfig.emailBrandLogoUrl },
+        order: { orderReference: 'BBR-1', shippingLocker: chosen, lockerUsed: used, ...facts },
+        replyToEmail: sandboxConfig.replyToEmail,
+      });
+    const full = build({ lockerChangeReason: 'locker_full', staffNote: ' <b>Sorry</b>\n\nSee you ' });
+    expect(full.text).toContain('The locker you chose, Fryni, was full, so we sent your parcel to the one above.');
+    expect(full.html).toContain('&lt;b&gt;Sorry&lt;/b&gt;');
+    expect(full.html).not.toContain('<b>Sorry');
+    expect(full.text).toContain('See you');
+    expect(build({ lockerChangeReason: 'other' }).text).toContain('instead of the one you chose, Fryni.');
+    expect(build({}).text).not.toContain('you chose');
+    expect(build({ lockerChangeReason: 'locker_full', lockerUsed: chosen }).text).not.toContain('you chose');
+    const corrected = build({ correction: { locker: true, parcels: true } });
+    expect(corrected.subject).toBe('Updated shipping details · BBR-1');
+    expect(corrected.text).toContain('We have corrected the locker and the parcel number.');
+    expect(build({ correction: { locker: false, parcels: false } }).text).not.toContain('We have corrected');
+  });
+
   it('escapes the shipping reference and keeps the subject outside the email body', () => {
     const message = buildPaidOrderShippingEmail({
       brand: { homeUrl: sandboxConfig.emailBrandHomeUrl, logoUrl: sandboxConfig.emailBrandLogoUrl },
@@ -329,6 +352,8 @@ describe('paid-order email notifications', () => {
       'shopper-shipped',
       'shopper-shipped-one',
       'shopper-shipped-no-number',
+      'shopper-shipped-changed-locker',
+      'shopper-shipping-correction',
       'ops-ready',
       'shopper-preorder',
       'ops-preorder',

@@ -210,6 +210,29 @@ describe('D1 order dispatch persistence', () => {
     }
   });
 
+  it('replaces an unsent copy on re-mark and never changes a copy that was sent', async () => {
+    const orderId = await order();
+    const email = (subject: string) => ({ recipient: 'buyer@example.com', subject, html: '<p></p>', text: '' });
+    const mark = { orderId, shipped: true, expectedShipped: false, operatorEmail: 'a@example.com', at };
+    const undo = { ...mark, shipped: false, expectedShipped: true };
+    const subjects = async () => (await repo.listShippingEmails(orderId)).map(({ subject }) => subject);
+    await repo.set({ ...mark, shippingEmail: email('first') });
+    expect(await repo.set({ ...mark, operatorEmail: 'b@example.com', shippingEmail: email('stale') })).toBe('conflict');
+    expect(await subjects()).toEqual(['first']);
+    await repo.set(undo);
+    await repo.set({ ...mark, shippingEmail: email('second') });
+    expect(await subjects()).toEqual(['second']);
+    await db
+      .prepare(
+        `UPDATE "PaidOrderDelivery" SET "status" = 'delivered', "deliveredAt" = ?, "nextAttemptAt" = NULL WHERE "orderId" = ?`,
+      )
+      .bind(at.toISOString(), orderId)
+      .run();
+    await repo.set(undo);
+    await repo.set({ ...mark, shippingEmail: email('third') });
+    expect(await subjects()).toEqual(['second']);
+  });
+
   it('refuses an undo when nothing was marked', async () => {
     const orderId = await order();
     expect(await repo.set({ orderId, shipped: false, expectedShipped: true, operatorEmail: 'a@example.com', at })).toBe(

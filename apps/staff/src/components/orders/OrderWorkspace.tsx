@@ -35,7 +35,10 @@ import {
   toShipFilters,
   type OrderListFilters,
 } from './order-workspace';
-import OrderDetail, { formatOrderTime, notificationStatus, OrderStatusLabel, paymentLabels } from './OrderDetail';
+import OrderDetail, { notificationStatus } from './OrderDetail';
+import { formatOrderTime, OrderStatusLabel, paymentLabels } from './order-status';
+
+const waitForOrder = 'Wait for this order to finish reading, then try again.';
 
 export default function OrderWorkspace({ backendBaseUrl }: { backendBaseUrl: string }) {
   const workspace = useMemo(() => createOrderWorkspace(createInternalOrderApi(backendBaseUrl)), [backendBaseUrl]);
@@ -409,14 +412,20 @@ export default function OrderWorkspace({ backendBaseUrl }: { backendBaseUrl: str
         state.detail.data && (
           <OrderDetail
             order={state.detail.data}
-            onSetDispatch={
+            dispatchActions={
               state.session
-                ? async (shipped, sendEmail, carrier) => {
+                ? {
                     // A change starts only from the order's fresh read, never from the one shown while it reads.
-                    const order = freshOnly(orderScreenData(state.detail));
-                    return order
-                      ? workspace.setDispatch(order, shipped, sendEmail, carrier)
-                      : 'Wait for this order to finish reading, then try again.';
+                    setDispatch: async (shipped, sendEmail, facts) => {
+                      const order = freshOnly(orderScreenData(state.detail));
+                      return order ? workspace.setDispatch(order, shipped, sendEmail, facts) : waitForOrder;
+                    },
+                    correctShipping: async (change) => {
+                      const order = freshOnly(orderScreenData(state.detail));
+                      return order ? workspace.correctShipping(order, change) : waitForOrder;
+                    },
+                    previewShippingEmail: workspace.previewShippingEmail,
+                    listShippingEmails: workspace.listShippingEmails,
                   }
                 : undefined
             }

@@ -105,7 +105,8 @@ export class D1PaidOrderDeliveryRepository implements PaidOrderDeliveryRepositor
     providerMessageId: string | null;
   }): Promise<boolean> {
     const deliveredAt = input.deliveredAt.toISOString();
-    const result = await this.db
+    const { kind, orderId } = input.delivery;
+    const deliver = this.db
       .prepare(
         [
           'UPDATE "PaidOrderDelivery"',
@@ -123,10 +124,19 @@ export class D1PaidOrderDeliveryRepository implements PaidOrderDeliveryRepositor
         'pending',
         input.delivery.attemptCount,
         input.delivery.leaseUntil.toISOString(),
+      );
+    // Only the latest copy of a kind can be in delivery; other kinds have no copy to stamp.
+    const stampCopy = this.db
+      .prepare(
+        `UPDATE "OrderShippingEmail" SET "sentAt" = ?
+       WHERE changes() = 1 AND "sentAt" IS NULL AND "orderId" = ? AND "sequence" = (
+         SELECT MAX("sequence") FROM "OrderShippingEmail" WHERE "orderId" = ? AND "kind" = ?
+       )`,
       )
-      .run();
+      .bind(deliveredAt, orderId, orderId, kind);
+    const [result] = await this.db.batch([deliver, stampCopy]);
 
-    return Number(result.meta.changes ?? 0) === 1;
+    return Number(result!.meta.changes ?? 0) === 1;
   }
 
   public async markNeedsReview(input: {
@@ -139,13 +149,14 @@ export class D1PaidOrderDeliveryRepository implements PaidOrderDeliveryRepositor
       .prepare(
         [
           'UPDATE "PaidOrderDelivery"',
-          'SET "status" = ?, "nextAttemptAt" = NULL, "leaseUntil" = NULL, "safeReason" = ?,',
+          `SET "status" = ?, "nextAttemptAt" = NULL, "leaseUntil" = NULL, "safeReason" = ${keepUncertaintySql},`,
           '    "deliveredAt" = NULL, "needsReviewAt" = ?, "updatedAt" = ?',
           claimedLeaseWhereSql,
         ].join('\n'),
       )
       .bind(
         'needs_review',
+        input.safeReason,
         input.safeReason,
         needsReviewAt,
         needsReviewAt,
@@ -169,12 +180,13 @@ export class D1PaidOrderDeliveryRepository implements PaidOrderDeliveryRepositor
       .prepare(
         [
           'UPDATE "PaidOrderDelivery"',
-          'SET "nextAttemptAt" = ?, "leaseUntil" = NULL, "safeReason" = ?, "updatedAt" = ?',
+          `SET "nextAttemptAt" = ?, "leaseUntil" = NULL, "safeReason" = ${keepUncertaintySql}, "updatedAt" = ?`,
           claimedLeaseWhereSql,
         ].join('\n'),
       )
       .bind(
         input.nextAttemptAt.toISOString(),
+        input.safeReason,
         input.safeReason,
         input.updatedAt.toISOString(),
         input.delivery.id,
@@ -188,6 +200,9 @@ export class D1PaidOrderDeliveryRepository implements PaidOrderDeliveryRepositor
   }
 }
 
+// A pending row carries this reason only while an unconfirmed message is tried again. A later refusal does not prove
+// that the first attempt failed, so the uncertainty stays until delivery is confirmed or the order is undone.
+const keepUncertaintySql = `CASE WHEN "safeReason" = 'provider_outcome_unknown' AND ? <> 'dispatch_undone' THEN "safeReason" ELSE ? END`;
 const claimedLeaseWhereSql = 'WHERE "id" = ? AND "status" = ? AND "attemptCount" = ? AND "leaseUntil" = ?';
 
 function mapClaimedDelivery(row: PaidOrderDeliveryRow): ClaimedPaidOrderDelivery {

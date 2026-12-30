@@ -19,6 +19,9 @@ const mockDisconnect = vi.fn(async () => {});
 const mockReadCheckoutOrder = vi.fn();
 const mockReadRecentCheckoutOrders = vi.fn();
 const mockSetDispatch = vi.fn();
+const mockPreviewShippingEmail = vi.fn();
+const mockListShippingEmails = vi.fn();
+const mockCorrectShipping = vi.fn();
 const mockCreateInternalOrderServices = vi.fn();
 
 function expectNoStoreCacheControl(response: Response): void {
@@ -34,6 +37,9 @@ vi.mock('../../application/commerce/orders/internal-order-services', () => ({
       readCheckoutOrder: mockReadCheckoutOrder,
       readRecentCheckoutOrders: mockReadRecentCheckoutOrders,
       setDispatch: mockSetDispatch,
+      previewShippingEmail: mockPreviewShippingEmail,
+      listShippingEmails: mockListShippingEmails,
+      correctShipping: mockCorrectShipping,
     };
   },
 }));
@@ -531,6 +537,73 @@ describe('internal order routes', () => {
       );
       expect(response.status).toBe(400);
       expect(mockSetDispatch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('shipping email', () => {
+    const base = 'http://127.0.0.1/api/internal/orders/checkout-sessions/cs_test_paid';
+    const sameOrigin = { origin: 'http://127.0.0.1', 'x-blackbox-request': '1' };
+    const post = (path: string, body: unknown, headers: Record<string, string> = sameOrigin) =>
+      createHttpApp().request(
+        `${base}${path}`,
+        { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) },
+        LOCAL_ENV,
+      );
+    const expectedUpdatedAt = '2026-10-13T10:00:00.000Z';
+
+    it('previews without the plain-text part and never caches it', async () => {
+      const email = { recipient: 'buyer@example.com', subject: 'Shipped', html: '<p>Hi</p>' };
+      mockPreviewShippingEmail.mockResolvedValueOnce({ kind: 'ready', email: { ...email, text: 'Hi' } });
+      const response = await post('/shipping-email/preview', { correction: false, note: ' Hi ' });
+      expect(response.status).toBe(200);
+      expectNoStoreCacheControl(response);
+      expect(await response.json()).toEqual(email);
+      expect(mockPreviewShippingEmail).toHaveBeenCalledWith('cs_test_paid', { correction: false, note: 'Hi' });
+    });
+
+    it('lists the saved copies', async () => {
+      const copy = {
+        id: 'copy',
+        kind: 'shopper_shipping',
+        recipient: 'buyer@example.com',
+        subject: 'Shipped',
+        html: '<p>Hi</p>',
+        createdAt: expectedUpdatedAt,
+        createdBy: 'a@example.com',
+        sentAt: expectedUpdatedAt,
+        status: 'sent',
+      };
+      mockListShippingEmails.mockResolvedValueOnce([{ ...copy, text: 'Hi' }]).mockResolvedValueOnce(null);
+      const read = () => createHttpApp().request(`${base}/shipping-emails`, undefined, LOCAL_ENV);
+      const response = await read();
+      expectNoStoreCacheControl(response);
+      expect(await response.json()).toEqual([copy]);
+      expect((await read()).status).toBe(404);
+    });
+
+    it.each([
+      ['conflict', 409],
+      ['not_ready', 409],
+      ['unchanged', 400],
+      ['not_found', 404],
+    ])('maps a %s correction to %i', async (kind, status) => {
+      mockCorrectShipping.mockResolvedValueOnce({ kind });
+      expect((await post('/shipping-email/corrections', { expectedUpdatedAt })).status).toBe(status);
+      expect(mockCorrectShipping).toHaveBeenCalledWith('cs_test_paid', {
+        expectedUpdatedAt,
+        operatorEmail: LOCAL_ENV.LOCAL_OPERATOR_EMAIL,
+        at: expect.any(Date),
+      });
+    });
+
+    it('refuses cross-origin, unmarked and invalid requests before constructing services', async () => {
+      for (const path of ['/shipping-email/preview', '/shipping-email/corrections']) {
+        const body = path.endsWith('preview') ? { correction: false } : { expectedUpdatedAt };
+        expect((await post(path, body, { ...sameOrigin, origin: 'https://evil.example' })).status).toBe(403);
+        expect((await post(path, body, { origin: sameOrigin.origin })).status).toBe(403);
+        expect((await post(path, { ...body, note: 'x'.repeat(501) })).status).toBe(400);
+      }
+      expect(mockCreateInternalOrderServices).not.toHaveBeenCalled();
     });
   });
 

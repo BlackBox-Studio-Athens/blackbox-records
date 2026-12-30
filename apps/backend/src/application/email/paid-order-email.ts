@@ -7,8 +7,10 @@ import {
 } from './paid-order-templates';
 import { routeTransactionalEmailRecipient } from './routing';
 import { sendTransactionalEmail } from './transactional-email';
+import type { EmailPresentation } from './config';
 import type { EmailProviderGateway } from './spi';
 import type {
+  EmailMessageContent,
   EmailOperationResult,
   EmailRuntimeConfig,
   PaidOrderEmailInput,
@@ -27,6 +29,7 @@ type PaidOrderEmailSendInput = {
 const PAID_ORDER_SHOPPER_PURPOSE = 'paid-order-shopper';
 const PAID_ORDER_OPS_PURPOSE = 'paid-order-ops';
 const PAID_ORDER_SHIPPING_PURPOSE = 'paid-order-shipping';
+const PAID_ORDER_SHIPPING_CORRECTION_PURPOSE = 'paid-order-shipping-correction';
 
 export async function sendPaidOrderEmailNotifications(
   input: PaidOrderEmailSendInput,
@@ -87,22 +90,35 @@ export async function sendPaidOrderShopperEmail(input: PaidOrderEmailSendInput):
   return result;
 }
 
-export async function sendPaidOrderShippingEmail(input: PaidOrderEmailSendInput): Promise<EmailOperationResult> {
-  const result = await sendTransactionalEmail(input.provider, input.config, {
-    content: buildPaidOrderShippingEmail({
-      brand: {
-        homeUrl: input.config.emailBrandHomeUrl,
-        logoUrl: input.config.emailBrandLogoUrl,
-      },
-      order: input.order,
-      replyToEmail: input.config.replyToEmail,
-    }),
-    idempotencyEntityId: input.order.checkoutSessionId,
-    purpose: PAID_ORDER_SHIPPING_PURPOSE,
-    tags: createPaidOrderTags(input.order, 'shopper'),
-    to: input.order.shopperContact.email,
+/** The shipping message as the shopper will get it, for Staff to check and for the copy saved with the order. */
+export function composePaidOrderShippingEmail(
+  config: EmailPresentation,
+  order: PaidOrderEmailInput,
+): EmailMessageContent {
+  return buildPaidOrderShippingEmail({
+    brand: { homeUrl: config.emailBrandHomeUrl, logoUrl: config.emailBrandLogoUrl },
+    order,
+    replyToEmail: config.replyToEmail,
   });
-  logPaidOrderEmailOutcome(input.logger ?? console, input.order, PAID_ORDER_SHIPPING_PURPOSE, result);
+}
+
+/** Sends the saved copy; an email queued before copies were kept is rendered from the order. */
+export async function sendPaidOrderShippingEmail(
+  input: PaidOrderEmailSendInput & {
+    saved?: { id: string; correction: boolean; recipient: string; content: EmailMessageContent } | undefined;
+  },
+): Promise<EmailOperationResult> {
+  const { saved } = input;
+  // A correction needs its own identity, or the provider would drop it as a repeat of the first email.
+  const purpose = saved?.correction ? PAID_ORDER_SHIPPING_CORRECTION_PURPOSE : PAID_ORDER_SHIPPING_PURPOSE;
+  const result = await sendTransactionalEmail(input.provider, input.config, {
+    content: saved?.content ?? composePaidOrderShippingEmail(input.config, input.order),
+    idempotencyEntityId: saved?.correction ? saved.id : input.order.checkoutSessionId,
+    purpose,
+    tags: createPaidOrderTags(input.order, 'shopper'),
+    to: saved?.recipient ?? input.order.shopperContact.email,
+  });
+  logPaidOrderEmailOutcome(input.logger ?? console, input.order, purpose, result);
 
   return result;
 }

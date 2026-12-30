@@ -10,7 +10,9 @@ import {
   parseOrderListLocation,
   toShipFilters,
 } from './order-workspace';
-import OrderDetail, { boxNowTrackingUrl, money, notificationStatus } from './OrderDetail';
+import { boxNowTrackingUrl } from '@coding-tree-io/boxnow-widget';
+import OrderDetail, { money, notificationStatus } from './OrderDetail';
+import type { DispatchActions } from './OrderDispatch';
 import { exampleOrder } from './order-fixtures.test-support.ts';
 import OrderWorkspace from './OrderWorkspace';
 import { writeStaffLocation } from '../../lib/staff-navigation';
@@ -184,7 +186,7 @@ describe('Order facts and notification language', () => {
     expect(html).toContain('Example tape');
     expect(html).toContain('€32.00');
     expect(html).toContain('Unknown');
-    expect(html).toContain('not parcel dispatch or proof that an email was read');
+    expect(html).toContain('not parcel dispatch or proof that an email arrived or was read');
     expect(money(null)).toBe('Unknown');
     expect(money(0)).toBe('€0.00');
     const review = renderToStaticMarkup(
@@ -408,13 +410,21 @@ describe('Awaiting-stock orders', () => {
 });
 
 describe('Order dispatch', () => {
-  const noop = async () => null;
+  const actions: DispatchActions = {
+    setDispatch: async () => null,
+    correctShipping: async () => null,
+    previewShippingEmail: async () => ({ recipient: 'buyer@example.invalid', subject: 'Shipped', html: '' }),
+    listShippingEmails: async () => [],
+  };
   it('shows the dispatch mark and offers the matching control only for complete paid orders', () => {
-    const open = renderToStaticMarkup(<OrderDetail order={exampleOrder} onSetDispatch={noop} />);
+    const open = renderToStaticMarkup(<OrderDetail order={exampleOrder} dispatchActions={actions} />);
     expect(open).toContain('Not shipped');
     expect(open).toContain('Mark shipped');
     expect(open).toContain('Send shipping email');
-    expect(open).toContain('Uncheck when recording an order that was already shipped.');
+    expect(open).toContain('Review email');
+    expect(open).toContain('Next: check the email, then send.');
+    expect(open).toContain('Note to the customer (optional)');
+    expect(open).not.toContain('Why a different locker?');
     expect(open).toContain('type="checkbox"');
     expect(open).toContain('checked=""');
     expect(open).toContain('aria-describedby="dispatch-email-help"');
@@ -430,7 +440,7 @@ describe('Order dispatch', () => {
             updatedBy: 'ops@example.com',
           },
         }}
-        onSetDispatch={noop}
+        dispatchActions={actions}
       />,
     );
     expect(shipped).toContain('by ops@example.com');
@@ -441,7 +451,9 @@ describe('Order dispatch', () => {
       { ...exampleOrder, status: 'needs_review' as const },
       { ...exampleOrder, fulfillment: { kind: 'unavailable' as const } },
     ])
-      expect(renderToStaticMarkup(<OrderDetail order={order} onSetDispatch={noop} />)).not.toContain('Mark shipped');
+      expect(renderToStaticMarkup(<OrderDetail order={order} dispatchActions={actions} />)).not.toContain(
+        'Mark shipped',
+      );
     expect(renderToStaticMarkup(<OrderDetail order={exampleOrder} />)).not.toContain('Mark shipped');
   });
 
@@ -509,7 +521,7 @@ describe('Order dispatch', () => {
 
   it('shows a saved skip after undo without another checkbox or an email failure', () => {
     const order = { ...exampleOrder, dispatch: { ...exampleOrder.dispatch, shippingEmailSuppressed: true } };
-    const html = renderToStaticMarkup(<OrderDetail order={order} onSetDispatch={noop} />);
+    const html = renderToStaticMarkup(<OrderDetail order={order} dispatchActions={actions} />);
     expect(html).toContain('Shipping email skipped');
     expect(html).toContain('Marking shipped again will not send it.');
     expect(html).not.toContain('type="checkbox"');
@@ -517,7 +529,7 @@ describe('Order dispatch', () => {
   });
 
   it('prepares BOX NOW Send parcel with copyable details and a size suggestion', () => {
-    const html = renderToStaticMarkup(<OrderDetail order={exampleOrder} onSetDispatch={noop} />);
+    const html = renderToStaticMarkup(<OrderDetail order={exampleOrder} dispatchActions={actions} />);
     expect(html).toContain('For BOX NOW Send parcel');
     expect(html).toContain('Small · BOX NOW €3, €4 for an island (we charged €4)');
     expect(html).toContain('Example recipient');
@@ -533,7 +545,7 @@ describe('Order dispatch', () => {
   it('says when the customer chose no locker and asks for the agreed one', () => {
     const fulfillment = exampleOrder.fulfillment as Extract<InternalOrder['fulfillment'], { kind: 'current' }>;
     const order: InternalOrder = { ...exampleOrder, fulfillment: { ...fulfillment, shippingLocker: null } };
-    const html = renderToStaticMarkup(<OrderDetail order={order} onSetDispatch={noop} />);
+    const html = renderToStaticMarkup(<OrderDetail order={order} dispatchActions={actions} />);
     expect(html).toContain('No locker chosen: BOX NOW&#x27;s map was unavailable at checkout.');
     expect(html).not.toContain('Copy locker id');
     expect(html).toContain('Choose the locker agreed with the customer.');
@@ -543,7 +555,7 @@ describe('Order dispatch', () => {
   });
 
   it('offers locker used and parcel numbers before marking shipped', () => {
-    const html = renderToStaticMarkup(<OrderDetail order={exampleOrder} onSetDispatch={noop} />);
+    const html = renderToStaticMarkup(<OrderDetail order={exampleOrder} dispatchActions={actions} />);
     expect(html).toContain('Locker used');
     expect(html).toContain('Change');
     expect(html).toContain('BOX NOW parcel number');
@@ -564,7 +576,7 @@ describe('Order dispatch', () => {
         parcelNumbers: ['9876543210', '9876543211'],
       },
     };
-    const html = renderToStaticMarkup(<OrderDetail order={order} onSetDispatch={noop} />);
+    const html = renderToStaticMarkup(<OrderDetail order={order} dispatchActions={actions} />);
     expect(html).toContain('Locker used: BOX NOW Σόλωνος · 7722');
     expect(html).toContain('Parcels: 9876543210, 9876543211');
     expect(html).not.toContain('BOX NOW parcel number');
@@ -599,11 +611,97 @@ describe('Order dispatch', () => {
       ...exampleOrder,
       deliveries: [{ ...exampleOrder.deliveries[0]!, kind: 'shopper_shipping', status: 'pending' }],
     };
-    const html = renderToStaticMarkup(<OrderDetail order={order} onSetDispatch={noop} />);
+    const html = renderToStaticMarkup(<OrderDetail order={order} dispatchActions={actions} />);
     expect(html).toContain('Email pending');
-    expect(html).toContain('Marking shipped again will not create another email.');
+    // The email never left, so staff check it again with the new details.
+    expect(html).toContain('Review email');
     expect(html).not.toContain('type="checkbox"');
     expect(html).not.toContain('Shipping email skipped');
+    const sent = renderToStaticMarkup(
+      <OrderDetail
+        order={{ ...order, deliveries: [{ ...order.deliveries[0]!, status: 'delivered' }] }}
+        dispatchActions={actions}
+      />,
+    );
+    expect(sent).toContain('Marking shipped again will not create another email.');
+    expect(sent).not.toContain('Review email');
+  });
+
+  it('offers the sent email and a correction only when the shipping email was sent', () => {
+    const shipped = (deliveries: InternalOrder['deliveries']) =>
+      renderToStaticMarkup(
+        <OrderDetail
+          order={{
+            ...exampleOrder,
+            dispatch: {
+              ...exampleOrder.dispatch,
+              shippedAt: '2026-12-29T17:09:00.000Z',
+              updatedAt: '2026-12-29T18:00:00.000Z',
+              updatedBy: 'ops@example.com',
+              lockerUsed: { lockerId: '12868', name: 'Empedokleous' },
+            },
+            deliveries,
+          }}
+          dispatchActions={actions}
+        />,
+      );
+    const email = { ...exampleOrder.deliveries[0]!, kind: 'shopper_shipping' as const };
+    const correction = { ...email, kind: 'shopper_shipping_correction' as const, status: 'pending' as const };
+    const sent = shipped([email]);
+    expect(sent).toContain('View sent email');
+    expect(sent).toContain('Send correction');
+    expect(sent).toContain('Shipping email sent to example@example.invalid');
+    expect(sent).toContain('Customer chose');
+    expect(sent).toContain('Corrected 29 Dec 2026');
+    const correcting = shipped([email, correction]);
+    expect(correcting).toContain('View sent emails');
+    expect(correcting).toContain('Correction not sent yet.');
+    expect(correcting).not.toContain('>Send correction<');
+    const stopped = (safeReason: string, needsReviewAt = '2026-12-29T18:00:05.000Z') =>
+      shipped([email, { ...correction, status: 'needs_review', safeReason, needsReviewAt }]);
+    expect(stopped('quota_exceeded')).toContain('Try the correction again');
+    expect(stopped('quota_exceeded', '2026-12-29T17:30:00.000Z')).not.toContain('Try the correction again');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(email.createdAt) + 60_000);
+    expect(stopped('provider_outcome_unknown')).toContain('Try the correction again');
+    expect(stopped('provider_outcome_unknown')).not.toContain('>Send correction<');
+    now.mockReturnValue(Date.parse(email.createdAt) + 25 * 60 * 60_000);
+    expect(stopped('provider_outcome_unknown')).not.toContain('Try the correction again');
+    expect(stopped('provider_outcome_unknown')).toContain('>Send correction<');
+    now.mockRestore();
+    expect(shipped([])).not.toContain('View sent email');
+    expect(shipped([{ ...email, status: 'needs_review' }])).not.toContain('Send correction');
+  });
+
+  it('corrects from the record staff opened and reports email reads as messages', async () => {
+    const client = {
+      ...api(),
+      correctShipping: vi.fn(async () => exampleOrder),
+      previewShippingEmail: vi.fn(async () => {
+        throw new InternalOrderApiError(500);
+      }),
+      listShippingEmails: vi.fn(async () => []),
+    };
+    const workspace = createOrderWorkspace(client);
+    await expect(workspace.listShippingEmails()).resolves.toBe('Reload this order and try again.');
+    await workspace.lookup('cs_test_example');
+    const change = { note: 'Sorry', expectedUpdatedAt: '2026-12-29T17:09:00.000Z' };
+    await expect(workspace.correctShipping(freshData(exampleOrder), change)).resolves.toBeNull();
+    expect(client.correctShipping).toHaveBeenCalledWith('cs_test_example', change);
+    client.correctShipping.mockRejectedValueOnce(new InternalOrderApiError(409));
+    await expect(workspace.correctShipping(freshData(exampleOrder), change)).resolves.toContain('Another operator');
+    expect(client.detail).toHaveBeenCalledTimes(2);
+    client.correctShipping.mockImplementationOnce(async () => {
+      await workspace.lookup('cs_test_other');
+      throw new InternalOrderApiError(409);
+    });
+    await workspace.correctShipping(freshData(exampleOrder), change);
+    expect(workspace.getSnapshot().session, 'a late answer keeps the order staff opened meanwhile').toBe(
+      'cs_test_other',
+    );
+    await expect(workspace.previewShippingEmail({ correction: false })).resolves.toBe(
+      'The email could not be prepared. Please try again.',
+    );
+    await expect(workspace.listShippingEmails()).resolves.toEqual([]);
   });
 });
 

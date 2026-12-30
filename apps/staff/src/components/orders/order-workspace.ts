@@ -1,9 +1,11 @@
 import {
   InternalOrderApiError,
   type createInternalOrderApi,
-  type DispatchCarrierFacts,
   type InternalOrder,
   type OrderStatus,
+  type ShippingEmail,
+  type ShippingEmailFacts,
+  type ShippingEmailPreview,
 } from './internal-order-api';
 import { freshData, writeFromFresh, type FreshData, type ScreenData } from '../../lib/staff-query';
 
@@ -80,7 +82,12 @@ export const activeOrderFilters = (filters: OrderListFilters) =>
 
 export function createOrderWorkspace(
   api: Pick<ReturnType<typeof createInternalOrderApi>, 'list' | 'detail'> &
-    Partial<Pick<ReturnType<typeof createInternalOrderApi>, 'search' | 'setDispatch'>>,
+    Partial<
+      Pick<
+        ReturnType<typeof createInternalOrderApi>,
+        'search' | 'setDispatch' | 'previewShippingEmail' | 'listShippingEmails' | 'correctShipping'
+      >
+    >,
 ) {
   let state = {
     denied: false,
@@ -126,6 +133,37 @@ export function createOrderWorkspace(
   }
   const message = (error: unknown) =>
     error instanceof InternalOrderApiError ? error.message : 'Orders could not be read. Please try again.';
+
+  /** Returns an error message, or null once the changed order is shown. */
+  async function changeOrder(
+    order: FreshData<InternalOrder>,
+    session: string,
+    write: () => Promise<InternalOrder>,
+  ): Promise<string | null> {
+    try {
+      const data = await writeFromFresh(order, write);
+      // Staff may have opened another order meanwhile; its read must go on.
+      if (state.session === session) {
+        detailRequest++;
+        publish({ detail: { data, readAt: new Date().toISOString(), loading: false, error: null } });
+      }
+      return null;
+    } catch (error) {
+      if (denied(error)) return null;
+      if (error instanceof InternalOrderApiError && error.status === 409 && state.session === session)
+        void workspace.lookup(session);
+      return message(error);
+    }
+  }
+  /** Returns what was read, or an error message. */
+  async function readEmail<T>(read: () => Promise<T>, failure: string): Promise<T | string> {
+    try {
+      return await read();
+    } catch (error) {
+      if (denied(error)) return message(error);
+      return error instanceof InternalOrderApiError && error.status === 409 ? error.message : failure;
+    }
+  }
 
   const workspace = {
     getSnapshot: () => state,
@@ -203,34 +241,41 @@ export function createOrderWorkspace(
         publish({ detail: { ...previous, loading: false, error: message(error) } });
       }
     },
-    /** Returns an error message, or null once the changed order is shown. */
     async setDispatch(
       order: FreshData<InternalOrder>,
       shipped: boolean,
       sendShippingEmail = true,
-      carrier: DispatchCarrierFacts = {},
+      facts: ShippingEmailFacts = {},
     ): Promise<string | null> {
       const session = state.session;
-      if (state.denied || !session || !api.setDispatch) return 'Reload this order and try again.';
-      try {
-        const write = api.setDispatch;
-        const data = await writeFromFresh(order, () =>
-          write(session, {
-            shipped,
-            expectedShipped: !shipped,
-            sendShippingEmail,
-            ...(shipped ? carrier : {}),
-          }),
-        );
-        detailRequest++;
-        if (state.session === session)
-          publish({ detail: { data, readAt: new Date().toISOString(), loading: false, error: null } });
-        return null;
-      } catch (error) {
-        if (denied(error)) return null;
-        if (error instanceof InternalOrderApiError && error.status === 409) void workspace.lookup(session);
-        return message(error);
-      }
+      const write = api.setDispatch;
+      if (state.denied || !session || !write) return 'Reload this order and try again.';
+      return changeOrder(order, session, () =>
+        write(session, { shipped, expectedShipped: !shipped, sendShippingEmail, ...(shipped ? facts : {}) }),
+      );
+    },
+    async correctShipping(
+      order: FreshData<InternalOrder>,
+      change: ShippingEmailFacts & { expectedUpdatedAt: string },
+    ): Promise<string | null> {
+      const session = state.session;
+      const write = api.correctShipping;
+      if (state.denied || !session || !write) return 'Reload this order and try again.';
+      return changeOrder(order, session, () => write(session, change));
+    },
+    async previewShippingEmail(
+      request: ShippingEmailFacts & { correction: boolean },
+    ): Promise<ShippingEmailPreview | string> {
+      const session = state.session;
+      const read = api.previewShippingEmail;
+      if (state.denied || !session || !read) return 'Reload this order and try again.';
+      return readEmail(() => read(session, request), 'The email could not be prepared. Please try again.');
+    },
+    async listShippingEmails(): Promise<ShippingEmail[] | string> {
+      const session = state.session;
+      const read = api.listShippingEmails;
+      if (state.denied || !session || !read) return 'Reload this order and try again.';
+      return readEmail(() => read(session), 'The sent email could not be read. Please try again.');
     },
     inspectUnbound(order: InternalOrder) {
       if (state.denied) return;

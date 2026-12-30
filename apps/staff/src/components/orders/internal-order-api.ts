@@ -7,6 +7,12 @@ export type DispatchCarrierFacts = {
   lockerUsed?: { lockerId: string; name: string };
   parcelNumbers?: string[];
 };
+export type ShippingEmailFacts = DispatchCarrierFacts & {
+  lockerChangeReason?: 'locker_full' | 'other';
+  note?: string;
+};
+export type ShippingEmailPreview = InternalApiComponents['schemas']['InternalShippingEmailPreview'];
+export type ShippingEmail = InternalApiComponents['schemas']['InternalShippingEmail'];
 
 export class InternalOrderApiError extends Error {
   constructor(readonly status: number) {
@@ -45,7 +51,20 @@ export function createInternalOrderApi(baseUrl = '') {
     .path('/api/internal/orders/checkout-sessions/{checkoutSessionId}/dispatch')
     .method('put')
     .create();
+  const previewShippingEmail = client
+    .path('/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/preview')
+    .method('post')
+    .create();
+  const listShippingEmails = client
+    .path('/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-emails')
+    .method('get')
+    .create();
+  const correctShipping = client
+    .path('/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/corrections')
+    .method('post')
+    .create();
   const init = { cache: 'no-store', credentials: 'same-origin' } as const;
+  const sameOriginInit = { ...init, headers: { 'X-Blackbox-Request': '1' } };
 
   async function read<T>(request: () => Promise<{ data: T }>): Promise<T> {
     try {
@@ -85,14 +104,23 @@ export function createInternalOrderApi(baseUrl = '') {
         shipped: boolean;
         expectedShipped: boolean;
         sendShippingEmail?: boolean;
-      } & DispatchCarrierFacts,
+      } & ShippingEmailFacts,
     ) {
       return read(() =>
         setDispatch(
           { checkoutSessionId, ...change, sendShippingEmail: change.sendShippingEmail ?? true },
-          { ...init, headers: { 'X-Blackbox-Request': '1' } },
+          sameOriginInit,
         ),
       );
+    },
+    async previewShippingEmail(checkoutSessionId: string, request: ShippingEmailFacts & { correction: boolean }) {
+      return read(() => previewShippingEmail({ checkoutSessionId, ...request }, sameOriginInit));
+    },
+    async listShippingEmails(checkoutSessionId: string) {
+      return read(() => listShippingEmails({ checkoutSessionId }, init));
+    },
+    async correctShipping(checkoutSessionId: string, change: ShippingEmailFacts & { expectedUpdatedAt: string }) {
+      return read(() => correctShipping({ checkoutSessionId, ...change }, sameOriginInit));
     },
   };
 }

@@ -166,6 +166,56 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/corrections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Saves corrected carrier facts and emails the shopper once. Requires verified operator Access, an Origin matching this API origin, and X-Blackbox-Request: 1. */
+        post: operations["correctInternalOrderShipping"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Renders the message without saving or sending it. Requires verified operator Access, an Origin matching this API origin, and X-Blackbox-Request: 1. */
+        post: operations["previewInternalOrderShippingEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-emails": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listInternalOrderShippingEmails"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/internal/orders/search": {
         parameters: {
             query?: never;
@@ -717,7 +767,7 @@ export type components = {
                 /** Format: date-time */
                 deliveredAt: string | null;
                 /** @enum {string} */
-                kind: "shopper_confirmation" | "ops_fulfillment" | "newsletter_registration" | "shopper_shipping";
+                kind: "shopper_confirmation" | "ops_fulfillment" | "newsletter_registration" | "shopper_shipping" | "shopper_shipping_correction";
                 /** Format: date-time */
                 needsReviewAt: string | null;
                 /** Format: date-time */
@@ -851,10 +901,13 @@ export type components = {
         };
         InternalOrderDispatchChange: {
             expectedShipped: boolean;
+            /** @enum {string} */
+            lockerChangeReason?: "locker_full" | "other";
             lockerUsed?: {
                 lockerId: string;
                 name: string;
             };
+            note?: string;
             parcelNumbers?: string[];
             /** @default true */
             sendShippingEmail: boolean;
@@ -862,6 +915,49 @@ export type components = {
         };
         /** @enum {string} */
         InternalOrderStatus: "pending_payment" | "paid" | "not_paid" | "needs_review";
+        InternalShippingCorrection: {
+            /** Format: date-time */
+            expectedUpdatedAt: string;
+            /** @enum {string} */
+            lockerChangeReason?: "locker_full" | "other";
+            lockerUsed?: {
+                lockerId: string;
+                name: string;
+            };
+            note?: string;
+            parcelNumbers?: string[];
+        };
+        InternalShippingEmail: {
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            html: string;
+            id: string;
+            /** @enum {string} */
+            kind: "shopper_shipping" | "shopper_shipping_correction";
+            recipient: string;
+            /** Format: date-time */
+            sentAt: string | null;
+            /** @enum {string} */
+            status: "sent" | "pending" | "needs_review";
+            subject: string;
+        };
+        InternalShippingEmailPreview: {
+            html: string;
+            recipient: string;
+            subject: string;
+        };
+        InternalShippingEmailPreviewRequest: {
+            correction: boolean;
+            /** @enum {string} */
+            lockerChangeReason?: "locker_full" | "other";
+            lockerUsed?: {
+                lockerId: string;
+                name: string;
+            };
+            note?: string;
+            parcelNumbers?: string[];
+        };
         InternalStockChangeBody: {
             delta: number;
             notes?: string | null;
@@ -2108,6 +2204,212 @@ export interface operations {
             };
             /** @description The order is not a complete paid order, or another operator changed its dispatch mark. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Operator authentication is temporarily unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+        };
+    };
+    correctInternalOrderShipping: {
+        parameters: {
+            query?: never;
+            header?: {
+                origin?: string;
+                "x-blackbox-request"?: string;
+            };
+            path: {
+                checkoutSessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InternalShippingCorrection"];
+            };
+        };
+        responses: {
+            /** @description The order with its corrected dispatch record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InternalCheckoutOrder"];
+                };
+            };
+            /** @description The correction changes nothing. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Operator authentication failed. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Same-origin operator request required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Checkout order not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description No sent shipping email to correct, or the dispatch record changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Operator authentication is temporarily unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+        };
+    };
+    previewInternalOrderShippingEmail: {
+        parameters: {
+            query?: never;
+            header?: {
+                origin?: string;
+                "x-blackbox-request"?: string;
+            };
+            path: {
+                checkoutSessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InternalShippingEmailPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description The exact message the shopper would get. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InternalShippingEmailPreview"];
+                };
+            };
+            /** @description Operator authentication failed. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Same-origin operator request required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Checkout order not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description The order has no shipping email to prepare or correct. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Operator authentication is temporarily unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+        };
+    };
+    listInternalOrderShippingEmails: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                checkoutSessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved copies of the shipping email and its corrections, oldest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InternalShippingEmail"][];
+                };
+            };
+            /** @description Operator authentication failed. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BackendErrorResponse"];
+                };
+            };
+            /** @description Checkout order not found. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

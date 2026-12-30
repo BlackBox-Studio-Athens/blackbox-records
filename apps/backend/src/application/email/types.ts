@@ -95,6 +95,11 @@ export type PaidOrderEmailInput = {
   shippingLocker?: { lockerId: string; name: string; postalCode: string | null } | null;
   lockerUsed?: { lockerId: string; name: string } | null;
   parcelNumbers?: string[];
+  /** Why Staff used another locker than the shopper chose; explained only when the two differ. */
+  lockerChangeReason?: 'locker_full' | 'other' | undefined;
+  staffNote?: string | undefined;
+  /** What a correction changes since the earlier shipping email. */
+  correction?: { locker: boolean; parcels: boolean } | undefined;
   taxCollectionMode?: 'STRIPE_AUTOMATIC_TAX' | 'NO_TAX_COLLECTED' | null;
   merchandiseGrossMinor?: number | null;
   deliveryGrossMinor?: number | null;

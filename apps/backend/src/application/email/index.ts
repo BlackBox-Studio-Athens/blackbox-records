@@ -1,11 +1,12 @@
 export { EmailConfigurationError } from './errors';
 export { createEmailConsentServices, hashEmailConsentToken } from './consent-capabilities';
 export type { EmailConsentRepository, EmailConsentRecord, EmailConsentPurpose } from './consent-capabilities';
-export { readEmailRuntimeConfig, UAT_RESEND_RECEIVING_SINK_EMAIL } from './config';
-export type { EmailRuntimeBindingValues, EmailRuntimeConfig } from './config';
+export { readEmailPresentation, readEmailRuntimeConfig, UAT_RESEND_RECEIVING_SINK_EMAIL } from './config';
+export type { EmailPresentation, EmailRuntimeBindingValues, EmailRuntimeConfig } from './config';
 export { buildPaidOrderEmailPreviews } from './paid-order-email-previews';
 export type { PaidOrderEmailPreview, PaidOrderEmailPreviewName } from './paid-order-email-previews';
 export {
+  composePaidOrderShippingEmail,
   sendPaidOrderEmailNotifications,
   sendPaidOrderOpsEmail,
   sendPaidOrderShopperEmail,

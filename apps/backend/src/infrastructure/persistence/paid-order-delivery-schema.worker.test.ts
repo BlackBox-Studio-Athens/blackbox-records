@@ -74,6 +74,8 @@ describe('paid order delivery schema', () => {
         .bind(at, at, at)
         .run(),
     ).resolves.toBeDefined();
+    // Emails sent before copies were kept stay without one instead of getting an invented text.
+    expect((await db.prepare('SELECT * FROM "OrderShippingEmail"').all()).results).toEqual([]);
   });
 
   it('accepts the fixed pending shape and rejects invalid money, scope, kind, status, attempts, and terminal timestamps', async () => {

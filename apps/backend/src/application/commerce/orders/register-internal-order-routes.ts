@@ -44,7 +44,13 @@ const paidOrderDeliverySchema = z.object({
   attemptCount: z.number().int().min(0).max(5),
   createdAt: z.string().datetime(),
   deliveredAt: z.string().datetime().nullable(),
-  kind: z.enum(['shopper_confirmation', 'ops_fulfillment', 'newsletter_registration', 'shopper_shipping']),
+  kind: z.enum([
+    'shopper_confirmation',
+    'ops_fulfillment',
+    'newsletter_registration',
+    'shopper_shipping',
+    'shopper_shipping_correction',
+  ]),
   needsReviewAt: z.string().datetime().nullable(),
   nextAttemptAt: z.string().datetime().nullable(),
   safeReason: z.string().nullable(),
@@ -243,14 +249,147 @@ const searchOrdersRoute = createRoute({
   tags: ['Internal Orders'],
 });
 
+const carrierFacts = {
+  lockerUsed: z
+    .object({ lockerId: z.string().trim().min(1).max(32), name: z.string().trim().min(1).max(200) })
+    .strict()
+    .optional(),
+  parcelNumbers: z
+    .array(z.string().regex(/^\d{10}$/))
+    .max(5)
+    .refine((numbers) => new Set(numbers).size === numbers.length)
+    .optional(),
+};
+const shippingEmailFacts = {
+  ...carrierFacts,
+  lockerChangeReason: z.enum(['locker_full', 'other']).optional(),
+  note: z.string().trim().max(500).optional(),
+};
+const sameOriginHeaders = z.object({
+  origin: z.string().optional(),
+  'x-blackbox-request': z.string().optional(),
+});
+const sameOriginDescription =
+  'Requires verified operator Access, an Origin matching this API origin, and X-Blackbox-Request: 1.';
+
+const previewShippingEmailRoute = createRoute({
+  method: 'post',
+  path: '/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/preview',
+  operationId: 'previewInternalOrderShippingEmail',
+  description: `Renders the message without saving or sending it. ${sameOriginDescription}`,
+  request: {
+    params: checkoutSessionParamsSchema,
+    headers: sameOriginHeaders,
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: z
+            .object({ correction: z.boolean(), ...shippingEmailFacts })
+            .strict()
+            .openapi('InternalShippingEmailPreviewRequest'),
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      content: {
+        'application/json': {
+          schema: z
+            .object({ recipient: z.string(), subject: z.string(), html: z.string() })
+            .openapi('InternalShippingEmailPreview'),
+        },
+      },
+      description: 'The exact message the shopper would get.',
+    },
+    ...operatorAccessErrorResponses,
+    403: { content: problemContent, description: 'Same-origin operator request required.' },
+    404: { content: problemContent, description: 'Checkout order not found.' },
+    409: { content: problemContent, description: 'The order has no shipping email to prepare or correct.' },
+  },
+  tags: ['Internal Orders'],
+});
+
+const listShippingEmailsRoute = createRoute({
+  method: 'get',
+  path: '/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-emails',
+  operationId: 'listInternalOrderShippingEmails',
+  request: { params: checkoutSessionParamsSchema },
+  responses: {
+    200: {
+      content: {
+        'application/json': {
+          schema: z.array(
+            z
+              .object({
+                id: z.string(),
+                kind: z.enum(['shopper_shipping', 'shopper_shipping_correction']),
+                recipient: z.string(),
+                subject: z.string(),
+                html: z.string(),
+                createdAt: z.string().datetime(),
+                createdBy: z.string(),
+                sentAt: z.string().datetime().nullable(),
+                status: z.enum(['sent', 'pending', 'needs_review']),
+              })
+              .openapi('InternalShippingEmail'),
+          ),
+        },
+      },
+      description: 'Saved copies of the shipping email and its corrections, oldest first.',
+    },
+    ...operatorAccessErrorResponses,
+    404: { content: problemContent, description: 'Checkout order not found.' },
+  },
+  tags: ['Internal Orders'],
+});
+
+const correctShippingRoute = createRoute({
+  method: 'post',
+  path: '/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/corrections',
+  operationId: 'correctInternalOrderShipping',
+  description: `Saves corrected carrier facts and emails the shopper once. ${sameOriginDescription}`,
+  request: {
+    params: checkoutSessionParamsSchema,
+    headers: sameOriginHeaders,
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: z
+            .object({ expectedUpdatedAt: z.string().datetime(), ...shippingEmailFacts })
+            .strict()
+            .openapi('InternalShippingCorrection'),
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      content: { 'application/json': { schema: checkoutOrderSchema } },
+      description: 'The order with its corrected dispatch record.',
+    },
+    ...operatorAccessErrorResponses,
+    400: { content: problemContent, description: 'The correction changes nothing.' },
+    403: { content: problemContent, description: 'Same-origin operator request required.' },
+    404: { content: problemContent, description: 'Checkout order not found.' },
+    409: {
+      content: problemContent,
+      description: 'No sent shipping email to correct, or the dispatch record changed.',
+    },
+  },
+  tags: ['Internal Orders'],
+});
+
 const setOrderDispatchRoute = createRoute({
   method: 'put',
   path: '/api/internal/orders/checkout-sessions/{checkoutSessionId}/dispatch',
   operationId: 'setInternalOrderDispatch',
-  description: 'Requires verified operator Access, an Origin matching this API origin, and X-Blackbox-Request: 1.',
+  description: sameOriginDescription,
   request: {
     params: checkoutSessionParamsSchema,
-    headers: z.object({ origin: z.string().optional(), 'x-blackbox-request': z.string().optional() }),
+    headers: sameOriginHeaders,
     body: {
       required: true,
       content: {
@@ -260,15 +399,7 @@ const setOrderDispatchRoute = createRoute({
               shipped: z.boolean(),
               expectedShipped: z.boolean(),
               sendShippingEmail: z.boolean().default(true),
-              lockerUsed: z
-                .object({ lockerId: z.string().trim().min(1).max(32), name: z.string().trim().min(1).max(200) })
-                .strict()
-                .optional(),
-              parcelNumbers: z
-                .array(z.string().regex(/^\d{10}$/))
-                .max(5)
-                .refine((numbers) => new Set(numbers).size === numbers.length)
-                .optional(),
+              ...shippingEmailFacts,
             })
             .refine((body) => body.shipped !== body.expectedShipped, 'Dispatch must change.')
             .openapi('InternalOrderDispatchChange'),
@@ -294,10 +425,7 @@ const setOrderDispatchRoute = createRoute({
 
 export function registerInternalOrderRoutes(app: AppOpenApi): void {
   app.openapi(setOrderDispatchRoute, async (context) => {
-    if (
-      context.req.header('origin') !== new URL(context.req.url).origin ||
-      context.req.header('x-blackbox-request') !== '1'
-    )
+    if (!isSameOriginRequest(context.req))
       return jsonError(context, { code: 'forbidden', message: 'Same-origin operator request required.', status: 403 });
     const services = createInternalOrderServices(context.env);
     try {
@@ -317,6 +445,86 @@ export function registerInternalOrderRoutes(app: AppOpenApi): void {
             : 'Only paid orders with complete shipping details can be marked shipped.',
         status: 409,
       });
+    } finally {
+      await services.disconnect();
+    }
+  });
+
+  app.openapi(previewShippingEmailRoute, async (context) => {
+    if (!isSameOriginRequest(context.req))
+      return jsonError(context, { code: 'forbidden', message: 'Same-origin operator request required.', status: 403 });
+    const services = createInternalOrderServices(context.env);
+    try {
+      const result = await services.previewShippingEmail(
+        context.req.valid('param').checkoutSessionId,
+        context.req.valid('json'),
+      );
+      if (result.kind === 'ready') {
+        const { recipient, subject, html } = result.email;
+        return jsonNoStore(context.json({ recipient, subject, html }, 200));
+      }
+      if (result.kind === 'not_found')
+        return jsonError(context, { code: 'not_found', message: 'Checkout order not found.', status: 404 });
+      return jsonError(context, {
+        code: 'dispatch_not_ready',
+        message: 'This order has no shipping email to prepare or correct.',
+        status: 409,
+      });
+    } finally {
+      await services.disconnect();
+    }
+  });
+
+  app.openapi(listShippingEmailsRoute, async (context) => {
+    const services = createInternalOrderServices(context.env);
+    try {
+      const emails = await services.listShippingEmails(context.req.valid('param').checkoutSessionId);
+      if (!emails) return jsonError(context, { code: 'not_found', message: 'Checkout order not found.', status: 404 });
+      return jsonNoStore(
+        context.json(
+          emails.map(({ text: _text, ...email }) => email),
+          200,
+        ),
+      );
+    } finally {
+      await services.disconnect();
+    }
+  });
+
+  app.openapi(correctShippingRoute, async (context) => {
+    if (!isSameOriginRequest(context.req))
+      return jsonError(context, { code: 'forbidden', message: 'Same-origin operator request required.', status: 403 });
+    const services = createInternalOrderServices(context.env);
+    try {
+      const result = await services.correctShipping(context.req.valid('param').checkoutSessionId, {
+        ...context.req.valid('json'),
+        operatorEmail: context.get('operatorIdentity').email,
+        at: new Date(),
+      });
+      switch (result.kind) {
+        case 'updated':
+          return jsonNoStore(context.json(toCheckoutOrderResponse(result.read), 200));
+        case 'not_found':
+          return jsonError(context, { code: 'not_found', message: 'Checkout order not found.', status: 404 });
+        case 'unchanged':
+          return jsonError(context, {
+            code: 'invalid_request',
+            message: 'Change the locker or parcel number, or add a note.',
+            status: 400,
+          });
+        case 'conflict':
+          return jsonError(context, {
+            code: 'dispatch_conflict',
+            message: 'Another operator changed this order. Refresh and check again.',
+            status: 409,
+          });
+        case 'not_ready':
+          return jsonError(context, {
+            code: 'dispatch_not_ready',
+            message: 'This order has no sent shipping email to correct.',
+            status: 409,
+          });
+      }
     } finally {
       await services.disconnect();
     }
@@ -394,6 +602,10 @@ export function registerInternalOrderRoutes(app: AppOpenApi): void {
       await services.disconnect();
     }
   });
+}
+
+function isSameOriginRequest(request: { url: string; header(name: string): string | undefined }): boolean {
+  return request.header('origin') === new URL(request.url).origin && request.header('x-blackbox-request') === '1';
 }
 
 function toCheckoutOrderResponse(read: InternalOrderRead) {

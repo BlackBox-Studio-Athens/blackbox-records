@@ -18,6 +18,16 @@ const optionalNonEmptyString = z
 
 export const UAT_RESEND_RECEIVING_SINK_EMAIL = 'uat-sink@ambkime.resend.app';
 
+/** Customers answer here; the hosted RESEND_REPLY_TO_EMAIL must name the same address. */
+const SUPPORT_REPLY_TO_EMAIL = 'support@blackboxrecordsathens.com';
+
+/** What a message shows. It needs no provider credentials, so staff can prepare an email while delivery is down. */
+export function readEmailPresentation(bindings: { PRODUCT_ENVIRONMENT: z.input<typeof productEnvironmentSchema> }) {
+  const { homeUrl, logoUrl } = productEnvironmentProfileFromBindings(bindings).emailBrand;
+  return { emailBrandHomeUrl: homeUrl, emailBrandLogoUrl: logoUrl, replyToEmail: SUPPORT_REPLY_TO_EMAIL };
+}
+export type EmailPresentation = ReturnType<typeof readEmailPresentation>;
+
 const emailRuntimeBindingInputSchema = z.object({
   EMAIL_BRAND_HOME_URL: z.string().optional(),
   EMAIL_BRAND_LOGO_URL: z.string().optional(),
@@ -43,7 +53,7 @@ const emailRuntimeBindingSchema = emailRuntimeBindingInputSchema.pipe(
     RESEND_NEWSLETTER_SEGMENT_ID: optionalNonEmptyString,
     RESEND_NEWSLETTER_TOPIC_ID: requiredNonEmptyString,
     RESEND_OPS_TO_EMAIL: requiredEmailAddress.refine((value) => value === 'blackboxrecordsathens@gmail.com'),
-    RESEND_REPLY_TO_EMAIL: requiredEmailAddress.refine((value) => value === 'support@blackboxrecordsathens.com'),
+    RESEND_REPLY_TO_EMAIL: requiredEmailAddress.refine((value) => value === SUPPORT_REPLY_TO_EMAIL),
     RESEND_UAT_RECIPIENT_OVERRIDE_EMAIL: requiredEmailAddress.optional(),
   }),
 );

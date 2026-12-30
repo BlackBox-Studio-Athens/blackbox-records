@@ -154,7 +154,8 @@
                     "shopper_confirmation",
                     "ops_fulfillment",
                     "newsletter_registration",
-                    "shopper_shipping"
+                    "shopper_shipping",
+                    "shopper_shipping_correction"
                   ]
                 },
                 "needsReviewAt": {
@@ -853,12 +854,202 @@
               "pattern": "^\\d{10}$"
             },
             "maxItems": 5
+          },
+          "lockerChangeReason": {
+            "type": "string",
+            "enum": [
+              "locker_full",
+              "other"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 500
           }
         },
         "required": [
           "shipped",
           "expectedShipped"
         ]
+      },
+      "InternalShippingEmailPreview": {
+        "type": "object",
+        "properties": {
+          "recipient": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "html": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipient",
+          "subject",
+          "html"
+        ]
+      },
+      "InternalShippingEmailPreviewRequest": {
+        "type": "object",
+        "properties": {
+          "correction": {
+            "type": "boolean"
+          },
+          "lockerUsed": {
+            "type": "object",
+            "properties": {
+              "lockerId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "lockerId",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "parcelNumbers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^\\d{10}$"
+            },
+            "maxItems": 5
+          },
+          "lockerChangeReason": {
+            "type": "string",
+            "enum": [
+              "locker_full",
+              "other"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "correction"
+        ],
+        "additionalProperties": false
+      },
+      "InternalShippingEmail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "shopper_shipping",
+              "shopper_shipping_correction"
+            ]
+          },
+          "recipient": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "html": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "sentAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "pending",
+              "needs_review"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "recipient",
+          "subject",
+          "html",
+          "createdAt",
+          "createdBy",
+          "sentAt",
+          "status"
+        ]
+      },
+      "InternalShippingCorrection": {
+        "type": "object",
+        "properties": {
+          "expectedUpdatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lockerUsed": {
+            "type": "object",
+            "properties": {
+              "lockerId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "lockerId",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "parcelNumbers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^\\d{10}$"
+            },
+            "maxItems": 5
+          },
+          "lockerChangeReason": {
+            "type": "string",
+            "enum": [
+              "locker_full",
+              "other"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "expectedUpdatedAt"
+        ],
+        "additionalProperties": false
       },
       "SiteAnalytics": {
         "type": "object",
@@ -5222,6 +5413,296 @@
           },
           "409": {
             "description": "The order is not a complete paid order, or another operator changed its dispatch mark.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operator authentication is temporarily unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/preview": {
+      "post": {
+        "operationId": "previewInternalOrderShippingEmail",
+        "description": "Renders the message without saving or sending it. Requires verified operator Access, an Origin matching this API origin, and X-Blackbox-Request: 1.",
+        "tags": [
+          "Internal Orders"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": true,
+            "name": "checkoutSessionId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "origin",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "x-blackbox-request",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalShippingEmailPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The exact message the shopper would get.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalShippingEmailPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Same-origin operator request required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Checkout order not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The order has no shipping email to prepare or correct.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operator authentication is temporarily unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-emails": {
+      "get": {
+        "operationId": "listInternalOrderShippingEmails",
+        "tags": [
+          "Internal Orders"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": true,
+            "name": "checkoutSessionId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved copies of the shipping email and its corrections, oldest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InternalShippingEmail"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Checkout order not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Operator authentication is temporarily unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/corrections": {
+      "post": {
+        "operationId": "correctInternalOrderShipping",
+        "description": "Saves corrected carrier facts and emails the shopper once. Requires verified operator Access, an Origin matching this API origin, and X-Blackbox-Request: 1.",
+        "tags": [
+          "Internal Orders"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": true,
+            "name": "checkoutSessionId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "origin",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "x-blackbox-request",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalShippingCorrection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The order with its corrected dispatch record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalCheckoutOrder"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The correction changes nothing.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Same-origin operator request required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Checkout order not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No sent shipping email to correct, or the dispatch record changed.",
             "content": {
               "application/problem+json": {
                 "schema": {

@@ -1,12 +1,16 @@
 import { readCheckoutOrder, isAwaitingStock } from './read-checkout-order';
 import { readRecentCheckoutOrders, type ReadRecentCheckoutOrdersQuery } from './read-recent-checkout-orders';
-import { createPaidOrderDeliveryId, type PaidOrderDeliverySummary } from './paid-order-delivery';
-import { processPaidOrderDelivery } from './paid-order-delivery-processing';
+import { composePaidOrderShippingEmail, readEmailPresentation, type EmailPresentation } from '../../email';
+import { createPaidOrderDeliveryId, toPaidOrderEmailInput, type PaidOrderDeliverySummary } from './paid-order-delivery';
+import { CORRECTION_WINDOW_MS, processPaidOrderDelivery } from './paid-order-delivery-processing';
 import { athensToday } from '../../../domain/commerce';
 import {
   readPaidCheckoutFulfillment,
   type CheckoutOrderRecord,
+  type CurrentPaidCheckoutOrder,
   type OrderDispatch,
+  type SavedShippingEmail,
+  type ShippingEmailCopy,
 } from '../../../domain/commerce/repositories/spi';
 import type { AppBindings } from '../../../platform/env';
 import { D1OrderDispatchRepository } from '../../../infrastructure/persistence/d1-order-dispatch-repository';
@@ -29,6 +33,69 @@ export type InternalOrderRead = {
 
 export type SetOrderDispatchResult =
   { kind: 'updated'; read: InternalOrderRead } | { kind: 'not_found' | 'not_ready' | 'conflict' };
+
+/** What Staff enter for the shipping email or a correction. */
+export type ShippingEmailFacts = {
+  lockerUsed?: { lockerId: string; name: string } | undefined;
+  parcelNumbers?: string[] | undefined;
+  lockerChangeReason?: 'locker_full' | 'other' | undefined;
+  note?: string | undefined;
+};
+
+export type ShippingEmailStatus = 'sent' | 'pending' | 'needs_review';
+export type StaffShippingEmail = SavedShippingEmail & { status: ShippingEmailStatus };
+
+export type CorrectShippingResult =
+  { kind: 'updated'; read: InternalOrderRead } | { kind: 'not_found' | 'not_ready' | 'unchanged' | 'conflict' };
+
+function composeShippingEmail(
+  presentation: EmailPresentation,
+  order: CurrentPaidCheckoutOrder,
+  facts: ShippingEmailFacts,
+  correction?: { locker: boolean; parcels: boolean },
+): ShippingEmailCopy {
+  const { subject, html, text } = composePaidOrderShippingEmail(presentation, {
+    ...toPaidOrderEmailInput(order),
+    lockerUsed: facts.lockerUsed ?? null,
+    parcelNumbers: facts.parcelNumbers ?? [],
+    lockerChangeReason: facts.lockerChangeReason,
+    staffNote: facts.note,
+    correction,
+  });
+  return { recipient: order.shopperEmail, subject, html, text };
+}
+
+/** What a correction changes, or null when the order has no sent shipping email to correct. */
+function shippingCorrection({ deliveries, dispatch }: InternalOrderRead, facts: ShippingEmailFacts) {
+  const sent = deliveries.some(({ kind, status }) => kind === 'shopper_shipping' && status === 'delivered');
+  if (!sent || !dispatch?.shippedAt) return null;
+  return {
+    locker: (dispatch.lockerUsed?.lockerId ?? null) !== (facts.lockerUsed?.lockerId ?? null),
+    parcels: JSON.stringify(dispatch.parcelNumbers) !== JSON.stringify(facts.parcelNumbers ?? []),
+  };
+}
+
+/**
+ * What staff may do with the latest correction: `retry_only` while the provider may have sent it and still
+ * recognizes a repeat, `retry` when it certainly did not go out, `wait` while it is queued.
+ */
+function correctionState(
+  { deliveries, dispatch }: InternalOrderRead,
+  at: Date,
+): 'free' | 'wait' | 'retry' | 'retry_only' {
+  const correction = deliveries.find(({ kind }) => kind === 'shopper_shipping_correction');
+  if (correction?.status === 'pending') return 'wait';
+  if (correction?.status !== 'needs_review' || !correction.needsReviewAt || !dispatch) return 'free';
+  // A later undo or re-mark replaced what this correction says.
+  if (correction.safeReason === 'dispatch_undone' || correction.needsReviewAt < new Date(dispatch.updatedAt))
+    return 'free';
+  const uncertain =
+    correction.safeReason === 'provider_outcome_unknown' ||
+    // The expiring claim itself counts as one attempt and never reaches the provider.
+    (correction.safeReason === 'delivery_window_expired' && correction.attemptCount > 1);
+  if (!uncertain) return 'retry';
+  return at.getTime() - correction.createdAt.getTime() < CORRECTION_WINDOW_MS ? 'retry_only' : 'free';
+}
 
 type StaffOrderCount = { total: true; count: number } | { total: false; atLeast: number };
 
@@ -127,8 +194,100 @@ export function createInternalOrderServices(bindings: AppBindings) {
     };
   };
 
+  const presentation = readEmailPresentation(bindings);
+
+  /** The committed dispatch record stays saved; its durable email is recoverable by the schedule. */
+  const deliverNow = async (orderId: string, kind: 'shopper_shipping' | 'shopper_shipping_correction', at: Date) => {
+    const logger = createBindingLogger(bindings);
+    try {
+      await processPaidOrderDelivery({
+        ...createEmailRuntimeServices(bindings),
+        attemptedAt: at,
+        deliveryId: createPaidOrderDeliveryId(orderId, kind),
+        dispatches,
+        logger,
+        orders,
+        repository: deliveries,
+      });
+    } catch (error) {
+      logger.error({ ...normalizeUnknownError(error), event: 'order_shipping_email_delivery', status: 'failed' });
+    }
+  };
+
   return {
     disconnect: async () => prisma.$disconnect(),
+    /** The exact message Staff would send now. Reads only. */
+    previewShippingEmail: async (
+      checkoutSessionId: string,
+      { correction, ...facts }: ShippingEmailFacts & { correction: boolean },
+    ): Promise<{ kind: 'ready'; email: ShippingEmailCopy } | { kind: 'not_found' | 'not_ready' }> => {
+      const current = await readCheckoutOrderWithFacts(checkoutSessionId);
+      if (!current) return { kind: 'not_found' };
+      const fulfillment = readPaidCheckoutFulfillment(current.order);
+      const changes = correction ? shippingCorrection(current, facts) : undefined;
+      if (fulfillment.kind !== 'current' || changes === null) return { kind: 'not_ready' };
+      return { kind: 'ready', email: composeShippingEmail(presentation, fulfillment.order, facts, changes) };
+    },
+    listShippingEmails: async (checkoutSessionId: string): Promise<StaffShippingEmail[] | null> => {
+      const current = await readCheckoutOrderWithFacts(checkoutSessionId);
+      if (!current) return null;
+      const emails = await dispatches.listShippingEmails(current.order.id);
+      return emails.map((email) => {
+        const latest = emails.findLast(({ kind }) => kind === email.kind) === email;
+        const pending = current.deliveries.some(({ kind, status }) => kind === email.kind && status === 'pending');
+        return { ...email, status: email.sentAt ? 'sent' : latest && pending ? 'pending' : 'needs_review' };
+      });
+    },
+    correctShipping: async (
+      checkoutSessionId: string,
+      {
+        expectedUpdatedAt,
+        operatorEmail,
+        at,
+        ...facts
+      }: ShippingEmailFacts & { expectedUpdatedAt: string; operatorEmail: string; at: Date },
+    ): Promise<CorrectShippingResult> => {
+      const current = await readCheckoutOrderWithFacts(checkoutSessionId);
+      if (!current) return { kind: 'not_found' };
+      const fulfillment = readPaidCheckoutFulfillment(current.order);
+      const changes = shippingCorrection(current, facts);
+      if (fulfillment.kind !== 'current' || !changes) return { kind: 'not_ready' };
+      if (current.dispatch?.updatedAt !== expectedUpdatedAt) return { kind: 'conflict' };
+      const orderId = current.order.id;
+      const state = correctionState(current, at);
+      if (state === 'wait') return { kind: 'conflict' };
+      const expectedCorrectionAt =
+        current.deliveries.find(({ kind }) => kind === 'shopper_shipping_correction')?.updatedAt.toISOString() ?? null;
+      if (!changes.locker && !changes.parcels && !facts.note) {
+        if (state === 'free' || !expectedCorrectionAt) return { kind: 'unchanged' };
+        const queued = await dispatches.retryCorrection({
+          orderId,
+          expectedUpdatedAt,
+          expectedCorrectionAt,
+          uncertain: state === 'retry_only',
+          at,
+        });
+        if (queued === 'conflict') return { kind: 'conflict' };
+        await deliverNow(orderId, 'shopper_shipping_correction', at);
+        const read = await readCheckoutOrderWithFacts(checkoutSessionId);
+        return read ? { kind: 'updated', read } : { kind: 'not_found' };
+      }
+      if (state === 'retry_only') return { kind: 'conflict' };
+      const saved = await dispatches.correct({
+        orderId,
+        lockerUsed: facts.lockerUsed ?? null,
+        parcelNumbers: facts.parcelNumbers ?? [],
+        expectedUpdatedAt,
+        expectedCorrectionAt,
+        email: composeShippingEmail(presentation, fulfillment.order, facts, changes),
+        operatorEmail,
+        at,
+      });
+      if (saved === 'conflict') return { kind: 'conflict' };
+      await deliverNow(orderId, 'shopper_shipping_correction', at);
+      const read = await readCheckoutOrderWithFacts(checkoutSessionId);
+      return read ? { kind: 'updated', read } : { kind: 'not_found' };
+    },
     readStoreFigures: (start: Date, end: Date) => orders.readStoreFigures(start, end),
     readCheckoutOrder: readCheckoutOrderWithFacts,
     setDispatch: async (
@@ -137,35 +296,31 @@ export function createInternalOrderServices(bindings: AppBindings) {
         shipped: boolean;
         expectedShipped: boolean;
         sendShippingEmail?: boolean;
-        lockerUsed?: { lockerId: string; name: string };
-        parcelNumbers?: string[];
         operatorEmail: string;
         at: Date;
-      },
+      } & ShippingEmailFacts,
     ): Promise<SetOrderDispatchResult> => {
       const current = await readCheckoutOrderWithFacts(checkoutSessionId);
       if (!current) return { kind: 'not_found' };
       // Only complete paid orders can be dispatched; undo stays available for the same orders.
-      if (readPaidCheckoutFulfillment(current.order).kind !== 'current') return { kind: 'not_ready' };
-      if ((await dispatches.set({ ...input, orderId: current.order.id })) === 'conflict') return { kind: 'conflict' };
+      const fulfillment = readPaidCheckoutFulfillment(current.order);
+      if (fulfillment.kind !== 'current') return { kind: 'not_ready' };
+      const { lockerChangeReason: _reason, note: _note, lockerUsed, parcelNumbers, ...mark } = input;
+      const shippingEmail =
+        input.shipped && input.sendShippingEmail !== false
+          ? composeShippingEmail(presentation, fulfillment.order, input)
+          : undefined;
+      const saved = await dispatches.set({
+        ...mark,
+        ...(lockerUsed ? { lockerUsed } : {}),
+        ...(parcelNumbers ? { parcelNumbers } : {}),
+        ...(shippingEmail ? { shippingEmail } : {}),
+        orderId: current.order.id,
+      });
+      if (saved === 'conflict') return { kind: 'conflict' };
       const savedDispatch = (await dispatches.listByOrderIds([current.order.id]))[0];
       if (input.shipped && !savedDispatch?.shippingEmailSuppressed) {
-        const logger = createBindingLogger(bindings);
-        try {
-          const emailRuntime = createEmailRuntimeServices(bindings);
-          await processPaidOrderDelivery({
-            ...emailRuntime,
-            attemptedAt: input.at,
-            deliveryId: createPaidOrderDeliveryId(current.order.id, 'shopper_shipping'),
-            dispatches,
-            logger,
-            orders,
-            repository: deliveries,
-          });
-        } catch (error) {
-          // The committed shipment stays successful; its durable email is recoverable by the schedule.
-          logger.error({ ...normalizeUnknownError(error), event: 'order_shipping_email_delivery', status: 'failed' });
-        }
+        await deliverNow(current.order.id, 'shopper_shipping', input.at);
       }
       const read = await readCheckoutOrderWithFacts(checkoutSessionId);
       return read ? { kind: 'updated', read } : { kind: 'not_found' };

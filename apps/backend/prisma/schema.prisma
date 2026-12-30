@@ -31,6 +31,7 @@ enum PaidOrderDeliveryKind {
   ops_fulfillment
   newsletter_registration
   shopper_shipping
+  shopper_shipping_correction
 }
 
 enum PaidOrderDeliveryStatus {
@@ -230,6 +231,7 @@ model CheckoutOrder {
   updatedAt                    DateTime            @updatedAt
   lines                        CheckoutOrderLine[]
   deliveries                   PaidOrderDelivery[]
+  shippingEmails               OrderShippingEmail[]
   preorderEstimateDeliveries   PreorderEstimateDelivery[]
 
   @@index([variantId, status])
@@ -283,6 +285,23 @@ model PaidOrderDelivery {
 
   @@unique([orderId, kind])
   @@index([status, nextAttemptAt, createdAt])
+}
+
+model OrderShippingEmail {
+  id        String                @id
+  orderId   String
+  sequence  Int
+  kind      PaidOrderDeliveryKind
+  recipient String
+  subject   String
+  html      String
+  text      String
+  createdAt DateTime
+  createdBy String
+  sentAt    DateTime?
+  order     CheckoutOrder         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, sequence])
 }
 
 model PreorderEstimateDelivery {

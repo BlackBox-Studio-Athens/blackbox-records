@@ -156,6 +156,309 @@ describe('shipping email from the dispatch service', () => {
     }
   });
 
+  it('sends the saved copy, then each correction once with its own identity', async () => {
+    const { id, checkoutSessionId } = await seedOrder();
+    await env.COMMERCE_DB.prepare(
+      `UPDATE "CheckoutOrder" SET "shippingLockerId" = '867', "shippingLockerCountryCode" = 'GR',
+       "shippingLockerNameOrLabel" = 'Fryni' WHERE "id" = ?`,
+    )
+      .bind(id)
+      .run();
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ id: crypto.randomUUID() }));
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const services = createInternalOrderServices(bindings);
+    const message = (call: number) => JSON.parse(String(send.mock.calls[call]![1]?.body));
+    const facts = {
+      lockerUsed: { lockerId: '12868', name: 'Empedokleous' },
+      parcelNumbers: ['3985679754'],
+      lockerChangeReason: 'locker_full' as const,
+      note: 'Sorry for the change.',
+    };
+    try {
+      expect(
+        await services.previewShippingEmail(checkoutSessionId, { ...facts, correction: true }),
+        'nothing is sent yet, so there is nothing to correct',
+      ).toEqual({ kind: 'not_ready' });
+      const preview = await services.previewShippingEmail(checkoutSessionId, { ...facts, correction: false });
+      if (preview.kind !== 'ready') throw new Error('Expected a preview.');
+      expect(preview.email.text).toContain('The locker you chose, Fryni, was full');
+      expect(send).not.toHaveBeenCalled();
+      expect(await services.listShippingEmails(checkoutSessionId)).toEqual([]);
+
+      const marked = await services.setDispatch(checkoutSessionId, { ...mark(true), ...facts });
+      expect(message(0)).toMatchObject({ subject: preview.email.subject, html: preview.email.html });
+      expect(await services.listShippingEmails(checkoutSessionId)).toEqual([
+        expect.objectContaining({
+          ...preview.email,
+          kind: 'shopper_shipping',
+          status: 'sent',
+          sentAt: at.toISOString(),
+        }),
+      ]);
+
+      if (marked.kind !== 'updated') throw new Error('Expected a mark.');
+      const correctedAt = new Date(at.getTime() + 60_000);
+      const correction = {
+        lockerUsed: facts.lockerUsed,
+        parcelNumbers: ['3985679755'],
+        expectedUpdatedAt: marked.read.dispatch!.updatedAt,
+        operatorEmail: 'ops@example.com',
+        at: correctedAt,
+      };
+      expect(
+        await services.correctShipping(checkoutSessionId, { ...correction, parcelNumbers: ['3985679754'] }),
+      ).toEqual({ kind: 'unchanged' });
+      const results = await Promise.all([
+        services.correctShipping(checkoutSessionId, correction),
+        services.correctShipping(checkoutSessionId, { ...correction, at: new Date(correctedAt.getTime() + 1) }),
+      ]);
+      expect(results.map(({ kind }) => kind).sort()).toEqual(['conflict', 'updated']);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(message(1).subject).toMatch(/^Updated shipping details · /);
+      expect(message(1).text).toContain('We have corrected the parcel number.');
+      expect(message(1).text).toContain('3985679755');
+
+      const current = await services.readCheckoutOrder(checkoutSessionId);
+      await services.correctShipping(checkoutSessionId, {
+        ...correction,
+        note: 'The parcel arrives tomorrow.',
+        expectedUpdatedAt: current!.dispatch!.updatedAt,
+        at: new Date(at.getTime() + 120_000),
+      });
+      await runPaidOrderDeliverySchedule(bindings, retryAt);
+      expect(send).toHaveBeenCalledTimes(3);
+      const keys = send.mock.calls.map(([, init]) => new Headers(init?.headers).get('idempotency-key'));
+      expect(new Set(keys).size).toBe(3);
+      const copies = (await services.listShippingEmails(checkoutSessionId))!;
+      expect(copies.map(({ kind, status }) => [kind, status])).toEqual([
+        ['shopper_shipping', 'sent'],
+        ['shopper_shipping_correction', 'sent'],
+        ['shopper_shipping_correction', 'sent'],
+      ]);
+      expect(copies.map(({ html }) => html)).toEqual([0, 1, 2].map((call) => message(call).html));
+    } finally {
+      await services.disconnect();
+    }
+  });
+
+  it('keeps a failed correction pending, refuses another one, and retries the same saved copy', async () => {
+    const { checkoutSessionId } = await seedOrder();
+    const limited = () => Response.json({ name: 'rate_limit_exceeded', message: 'Try later' }, { status: 429 });
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ id: 'first' }))
+      .mockResolvedValueOnce(limited())
+      .mockImplementation(async () => Response.json({ id: 'correction' }));
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const services = createInternalOrderServices(bindings);
+    try {
+      await services.setDispatch(checkoutSessionId, mark(true));
+      const correctedAt = new Date(at.getTime() + 60_000);
+      const correct = (note: string, expectedUpdatedAt: Date, when: Date) =>
+        services.correctShipping(checkoutSessionId, {
+          note,
+          expectedUpdatedAt: expectedUpdatedAt.toISOString(),
+          operatorEmail: 'ops@example.com',
+          at: when,
+        });
+      expect(await correct('First', at, correctedAt)).toMatchObject({ kind: 'updated' });
+      expect(await correct('Second', correctedAt, new Date(correctedAt.getTime() + 1))).toEqual({ kind: 'conflict' });
+      expect((await services.listShippingEmails(checkoutSessionId))!.at(-1)).toMatchObject({ status: 'pending' });
+      await runPaidOrderDeliverySchedule(bindings, new Date(correctedAt.getTime() + 15 * 60_000));
+      expect(send).toHaveBeenCalledTimes(3);
+      const [failed, retried] = send.mock.calls.slice(1).map(([, init]) => ({
+        body: String(init?.body),
+        key: new Headers(init?.headers).get('idempotency-key'),
+      }));
+      expect(retried).toEqual(failed);
+      expect((await services.listShippingEmails(checkoutSessionId))!.at(-1)).toMatchObject({ status: 'sent' });
+    } finally {
+      await services.disconnect();
+    }
+  });
+
+  it('keeps the note and explanation when delivery is not configured, and sends them later', async () => {
+    const { checkoutSessionId } = await seedOrder();
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ id: 'later' }));
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const broken = createInternalOrderServices({ ...bindings, RESEND_API_KEY: '' });
+    try {
+      const facts = { note: 'Kept for later.' };
+      expect(await broken.previewShippingEmail(checkoutSessionId, { ...facts, correction: false })).toMatchObject({
+        kind: 'ready',
+      });
+      expect(await broken.setDispatch(checkoutSessionId, { ...mark(true), ...facts })).toMatchObject({
+        kind: 'updated',
+        read: { deliveries: [{ status: 'pending', attemptCount: 0 }] },
+      });
+      expect(send).not.toHaveBeenCalled();
+      await runPaidOrderDeliverySchedule(bindings, retryAt);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(String(send.mock.calls[0]![1]?.body)).toContain('Kept for later.');
+      expect(await broken.listShippingEmails(checkoutSessionId)).toMatchObject([{ status: 'sent' }]);
+    } finally {
+      await broken.disconnect();
+    }
+  });
+
+  it('sends a stopped correction again with the same saved copy and identity', async () => {
+    const { id, checkoutSessionId } = await seedOrder();
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ id: 'first' }))
+      .mockResolvedValueOnce(Response.json({ name: 'daily_quota_exceeded', message: 'Full' }, { status: 429 }))
+      .mockImplementation(async () => Response.json({ id: 'correction' }));
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const services = createInternalOrderServices(bindings);
+    try {
+      await services.setDispatch(checkoutSessionId, mark(true));
+      const correctedAt = new Date(at.getTime() + 60_000);
+      const facts = { parcelNumbers: ['3985679755'], operatorEmail: 'ops@example.com' };
+      await services.correctShipping(checkoutSessionId, {
+        ...facts,
+        expectedUpdatedAt: at.toISOString(),
+        at: correctedAt,
+      });
+      const again = (when: Date) =>
+        services.correctShipping(checkoutSessionId, {
+          ...facts,
+          expectedUpdatedAt: correctedAt.toISOString(),
+          at: when,
+        });
+      const setReason = (reason: string) =>
+        env.COMMERCE_DB.prepare(
+          `UPDATE "PaidOrderDelivery" SET "safeReason" = ? WHERE "orderId" = ? AND "status" = 'needs_review'`,
+        )
+          .bind(reason, id)
+          .run();
+      const nextWeek = new Date(at.getTime() + 7 * 24 * 60 * 60_000);
+      await setReason('provider_outcome_unknown');
+      expect(
+        await services.correctShipping(checkoutSessionId, {
+          ...facts,
+          note: 'Same message, new identity',
+          expectedUpdatedAt: correctedAt.toISOString(),
+          at: new Date(correctedAt.getTime() + 60_000),
+        }),
+        'the provider may have sent it, so only the same message may go again',
+      ).toEqual({ kind: 'conflict' });
+      expect(await again(nextWeek), 'the provider may have sent it and forgotten its identity').toEqual({
+        kind: 'unchanged',
+      });
+      await setReason('quota_exceeded');
+      const results = await Promise.all([again(nextWeek), again(nextWeek)]);
+      expect(results.filter(({ kind }) => kind === 'updated')).toHaveLength(1);
+      expect(send).toHaveBeenCalledTimes(3);
+      const [stopped, retried] = send.mock.calls.slice(1).map(([, init]) => ({
+        body: String(init?.body),
+        key: new Headers(init?.headers).get('idempotency-key'),
+      }));
+      expect(retried).toEqual(stopped);
+      expect(await services.listShippingEmails(checkoutSessionId)).toMatchObject([
+        { status: 'sent' },
+        { status: 'sent' },
+      ]);
+      expect(await again(nextWeek)).toEqual({ kind: 'unchanged' });
+    } finally {
+      await services.disconnect();
+    }
+  });
+
+  it('keeps an uncertain retry inside the first delivery window', async () => {
+    const { id, checkoutSessionId } = await seedOrder();
+    const limited = () => Response.json({ name: 'rate_limit_exceeded', message: 'Try later' }, { status: 429 });
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ id: 'first' }))
+      .mockImplementation(async () => limited());
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const services = createInternalOrderServices(bindings);
+    const minutes = (count: number) => new Date(at.getTime() + count * 60_000);
+    const correct = (when: Date, expected: Date, note?: string) =>
+      services.correctShipping(checkoutSessionId, {
+        ...(note ? { note } : {}),
+        expectedUpdatedAt: expected.toISOString(),
+        operatorEmail: 'ops@example.com',
+        at: when,
+      });
+    try {
+      await services.setDispatch(checkoutSessionId, mark(true));
+      await correct(minutes(1), at, 'Hello');
+      await env.COMMERCE_DB.prepare(
+        `UPDATE "PaidOrderDelivery" SET "status" = 'needs_review', "safeReason" = 'provider_outcome_unknown',
+         "needsReviewAt" = ?, "nextAttemptAt" = NULL WHERE "orderId" = ? AND "kind" = 'shopper_shipping_correction'`,
+      )
+        .bind(minutes(2).toISOString(), id)
+        .run();
+      expect(await correct(minutes(22 * 60 + 55), minutes(1))).toMatchObject({ kind: 'updated' });
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(
+        (await services.readCheckoutOrder(checkoutSessionId))!.deliveries.at(-1),
+        'a refused retry does not prove that the first attempt failed',
+      ).toMatchObject({ status: 'pending', safeReason: 'provider_outcome_unknown' });
+      await runPaidOrderDeliverySchedule(bindings, minutes(23 * 60 + 10));
+      expect(send, 'the provider no longer recognizes a repeat').toHaveBeenCalledTimes(3);
+      expect(await correct(minutes(23 * 60 + 11), minutes(1))).toEqual({ kind: 'unchanged' });
+    } finally {
+      await services.disconnect();
+    }
+  });
+
+  it('never sends a pending correction after undo and re-mark', async () => {
+    const { checkoutSessionId } = await seedOrder();
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ id: 'first' }))
+      .mockResolvedValueOnce(Response.json({ name: 'rate_limit_exceeded', message: 'Try later' }, { status: 429 }));
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const services = createInternalOrderServices(bindings);
+    const minutes = (count: number) => new Date(at.getTime() + count * 60_000);
+    try {
+      await services.setDispatch(checkoutSessionId, mark(true));
+      await services.correctShipping(checkoutSessionId, {
+        parcelNumbers: ['3985679755'],
+        expectedUpdatedAt: at.toISOString(),
+        operatorEmail: 'ops@example.com',
+        at: minutes(1),
+      });
+      await services.setDispatch(checkoutSessionId, { ...mark(false), at: minutes(2) });
+      await services.setDispatch(checkoutSessionId, { ...mark(true), parcelNumbers: ['3985679756'], at: minutes(3) });
+      await runPaidOrderDeliverySchedule(bindings, minutes(20));
+      expect(send).toHaveBeenCalledTimes(2);
+      expect((await services.listShippingEmails(checkoutSessionId))!.at(-1)).toMatchObject({ status: 'needs_review' });
+    } finally {
+      await services.disconnect();
+    }
+  });
+
+  it('does not correct an order whose shipping email was skipped', async () => {
+    const { checkoutSessionId } = await seedOrder();
+    const send = vi.spyOn(globalThis, 'fetch');
+    const services = createInternalOrderServices(bindings);
+    try {
+      await services.setDispatch(checkoutSessionId, { ...mark(true), sendShippingEmail: false });
+      expect(await services.listShippingEmails(checkoutSessionId)).toEqual([]);
+      expect(
+        await services.correctShipping(checkoutSessionId, {
+          note: 'Hello',
+          expectedUpdatedAt: at.toISOString(),
+          operatorEmail: 'ops@example.com',
+          at: retryAt,
+        }),
+      ).toEqual({ kind: 'not_ready' });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      await services.disconnect();
+    }
+  });
+
   it('does not mark or queue an incomplete paid order', async () => {
     const { id, checkoutSessionId } = await seedOrder();
     await env.COMMERCE_DB.prepare('UPDATE "CheckoutOrder" SET "recipientName" = NULL WHERE "id" = ?').bind(id).run();

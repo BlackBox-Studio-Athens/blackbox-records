@@ -1,44 +1,17 @@
-import { boxNowTrackingUrl } from '@coding-tree-io/boxnow-widget';
-import StaffLockerMap from './StaffLockerMap';
-import {
-  CircleCheck,
-  CircleX,
-  Clock3,
-  TriangleAlert,
-  ClipboardCheck,
-  Disc3,
-  Mail,
-  MapPin,
-  Package,
-  Truck,
-  UserRound,
-} from 'lucide-react';
+import { TriangleAlert, ClipboardCheck, Disc3, Mail, MapPin, Package, Truck, UserRound } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '../ui/alert-dialog';
 import { Button } from '../ui/button';
-import type { DispatchCarrierFacts, InternalOrder, OrderStatus } from './internal-order-api';
+import type { InternalOrder } from './internal-order-api';
+import OrderDispatch, { type DispatchActions } from './OrderDispatch';
+import { formatOrderTime, OrderStatusLabel } from './order-status';
 import SendParcelDetails from './SendParcelDetails';
 
-export const paymentLabels: Record<OrderStatus, string> = {
-  pending_payment: 'Pending payment',
-  paid: 'Paid',
-  not_paid: 'Not paid',
-  needs_review: 'Needs review',
-};
 const deliveryLabels = {
   shopper_confirmation: 'Confirmation email',
   ops_fulfillment: 'Fulfillment email',
   newsletter_registration: 'Newsletter registration',
   shopper_shipping: 'Shipping email',
+  shopper_shipping_correction: 'Shipping correction',
 };
 const reviewGuidance: Record<string, string> = {
   stock_unavailable:
@@ -51,35 +24,10 @@ const reviewGuidance: Record<string, string> = {
     'Paid fulfillment data is incomplete. Verify the original payment and shipping details before packing.',
 };
 
-export function formatOrderTime(value: string | null) {
-  return value
-    ? new Intl.DateTimeFormat('en-GB', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-        timeZone: 'Europe/Athens',
-      }).format(new Date(value))
-    : 'Unknown';
-}
 export function money(value: number | null) {
   return value === null
     ? 'Unknown'
     : new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'EUR' }).format(value / 100);
-}
-export function OrderStatusLabel({ status }: { status: OrderStatus | 'pending' | 'delivered' }) {
-  const Icon =
-    status === 'paid' || status === 'delivered'
-      ? CircleCheck
-      : status === 'needs_review'
-        ? TriangleAlert
-        : status === 'not_paid'
-          ? CircleX
-          : Clock3;
-  return (
-    <span className={`order-status order-status--${status}`}>
-      <Icon size={17} aria-hidden="true" />
-      {status === 'pending' ? 'Email pending' : status === 'delivered' ? 'Email delivered' : paymentLabels[status]}
-    </span>
-  );
 }
 export function notificationStatus(order: InternalOrder) {
   return order.deliveries.some((item) => item.status === 'needs_review')
@@ -139,277 +87,18 @@ function orderShipEstimateText(estimate: OrderShipEstimate): string {
     : `around ${estimate.part ? `${estimate.part} ` : ''}${formatted}`;
 }
 
-const PARCEL_NUMBER = /^\d{10}$/;
-const MAX_PARCELS = 5;
-
-export { boxNowTrackingUrl };
-
-type SetDispatch = (
-  shipped: boolean,
-  sendShippingEmail?: boolean,
-  carrier?: DispatchCarrierFacts,
-) => Promise<string | null>;
-
-function DispatchControl({ order, onSetDispatch }: { order: InternalOrder; onSetDispatch: SetDispatch }) {
-  const [busy, setBusy] = useState(false);
-  const [confirmUndo, setConfirmUndo] = useState(false);
-  const [message, setMessage] = useState('');
-  const [sendShippingEmail, setSendShippingEmail] = useState(true);
-  const customerLocker = order.fulfillment.kind === 'current' ? order.fulfillment.shippingLocker : null;
-  const [editingLocker, setEditingLocker] = useState(!customerLocker);
-  const [lockerEntry, setLockerEntry] = useState<'map' | 'manual'>('map');
-  const [lockerName, setLockerName] = useState(customerLocker?.name ?? '');
-  const [lockerId, setLockerId] = useState(customerLocker?.lockerId ?? '');
-  const [parcelNumbers, setParcelNumbers] = useState(['']);
-  const [carrierError, setCarrierError] = useState('');
-  const shipped = Boolean(order.dispatch.shippedAt);
-  const shippingDelivery = order.deliveries.some((delivery) => delivery.kind === 'shopper_shipping');
-  const suppressed = order.dispatch.shippingEmailSuppressed && !shippingDelivery;
-  const canChooseEmail =
-    typeof order.dispatch.shippingEmailSuppressed === 'boolean' && !suppressed && !shippingDelivery;
-  const enteredNumbers = parcelNumbers.map((value) => value.trim()).filter(Boolean);
-  const firstValidNumber = enteredNumbers.find((value) => PARCEL_NUMBER.test(value));
-
-  function readCarrier(): DispatchCarrierFacts | string {
-    if (enteredNumbers.some((value) => !PARCEL_NUMBER.test(value)))
-      return 'Each parcel number must be exactly 10 digits.';
-    if (new Set(enteredNumbers).size !== enteredNumbers.length) return 'Each parcel number can be entered only once.';
-    const name = lockerName.trim();
-    const id = lockerId.trim();
-    if (Boolean(name) !== Boolean(id)) return 'Enter both the locker name and its ID, or leave both empty.';
-    return {
-      ...(name && id ? { lockerUsed: { lockerId: id, name } } : {}),
-      ...(enteredNumbers.length ? { parcelNumbers: enteredNumbers } : {}),
-    };
-  }
-
-  async function change(next: boolean) {
-    const carrier = next ? readCarrier() : {};
-    if (typeof carrier === 'string') {
-      setCarrierError(carrier);
-      return;
-    }
-    setCarrierError('');
-    setBusy(true);
-    setMessage('');
-    const sendEmail = !suppressed && (shippingDelivery || sendShippingEmail);
-    const error = await onSetDispatch(next, sendEmail, carrier);
-    setBusy(false);
-    setConfirmUndo(false);
-    setMessage(
-      error ??
-        (next
-          ? sendEmail
-            ? 'Marked shipped.'
-            : 'Marked shipped without queuing a shipping email.'
-          : 'Marked not shipped.'),
-    );
-  }
-  return (
-    <div className="order-dispatch">
-      {!shipped && (
-        <div className="order-dispatch-carrier" data-dispatch-carrier>
-          <div className="order-field">
-            <span className="order-field__label" id="locker-used-label">
-              Locker used
-            </span>
-            {editingLocker && lockerEntry === 'map' ? (
-              <StaffLockerMap
-                onSelect={(locker) => {
-                  setCarrierError('');
-                  setLockerName(locker.name);
-                  setLockerId(locker.lockerId);
-                  setEditingLocker(false);
-                }}
-                onUnavailable={() => setLockerEntry('manual')}
-              />
-            ) : editingLocker ? (
-              <div className="order-field__pair" role="group" aria-labelledby="locker-used-label">
-                <p className="order-muted">BOX NOW&apos;s map is not available. Enter the locker by hand.</p>
-                <label>
-                  Locker name
-                  <input
-                    value={lockerName}
-                    disabled={busy}
-                    maxLength={200}
-                    onChange={(event) => {
-                      setCarrierError('');
-                      setLockerName(event.target.value);
-                    }}
-                  />
-                </label>
-                <label>
-                  Locker ID
-                  <input
-                    value={lockerId}
-                    inputMode="numeric"
-                    disabled={busy}
-                    maxLength={32}
-                    onChange={(event) => {
-                      setCarrierError('');
-                      setLockerId(event.target.value.replace(/\D/g, ''));
-                    }}
-                  />
-                </label>
-              </div>
-            ) : (
-              <div className="order-locker-used">
-                <span>
-                  {lockerName} <code>{lockerId}</code>
-                </span>
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    setLockerEntry('map');
-                    setEditingLocker(true);
-                  }}
-                >
-                  Change
-                </Button>
-              </div>
-            )}
-            <small className="order-muted">
-              {customerLocker
-                ? "The customer's choice. Change it only if Send parcel would not take it; the shipping email names this locker."
-                : 'No locker chosen at checkout. Choose the locker agreed with the customer.'}
-            </small>
-          </div>
-          {parcelNumbers.map((value, index) => (
-            <div className="order-field" key={index}>
-              <label className="order-field__label" htmlFor={`parcel-number-${index}`}>
-                {parcelNumbers.length > 1 ? `Parcel ${index + 1} number` : 'BOX NOW parcel number'}
-              </label>
-              <input
-                id={`parcel-number-${index}`}
-                className="order-parcel-input"
-                value={value}
-                inputMode="numeric"
-                autoComplete="off"
-                maxLength={10}
-                disabled={busy}
-                aria-describedby={`parcel-number-${index}-count parcel-number-help`}
-                aria-invalid={value !== '' && !PARCEL_NUMBER.test(value)}
-                onChange={(event) => {
-                  setCarrierError('');
-                  // Only digits: a pasted number with spaces or dashes keeps its digits.
-                  const digits = event.target.value.replace(/\D/g, '').slice(0, 10);
-                  setParcelNumbers((current) => current.map((item, at) => (at === index ? digits : item)));
-                }}
-              />
-              <small id={`parcel-number-${index}-count`} className="order-muted" aria-live="polite">
-                {value === '' ? '10 digits' : value.length === 10 ? '10 digits ✓' : `${value.length} of 10 digits`}
-              </small>
-            </div>
-          ))}
-          {parcelNumbers.length < MAX_PARCELS && (
-            <Button
-              variant="ghost"
-              className="justify-self-start"
-              disabled={busy}
-              onClick={() => setParcelNumbers((current) => [...current, ''])}
-            >
-              + Add parcel
-            </Button>
-          )}
-          <small id="parcel-number-help" className="order-muted">
-            The 10-digit number from BOX NOW&apos;s email, the one that opens the locker door. Adds a tracking link to
-            the shipping email. Leave it empty to send the email without tracking.
-          </small>
-          {carrierError && (
-            <p className="order-field__error" role="alert">
-              {carrierError}
-            </p>
-          )}
-          {firstValidNumber && (
-            <a
-              className="order-dispatch-check"
-              href={boxNowTrackingUrl(firstValidNumber)}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Check the number on BOX NOW ↗
-            </a>
-          )}
-        </div>
-      )}
-      {!shipped && canChooseEmail && (
-        <label className="order-dispatch-email">
-          <input
-            type="checkbox"
-            checked={sendShippingEmail}
-            disabled={busy}
-            aria-describedby="dispatch-email-help"
-            onChange={(event) => setSendShippingEmail(event.target.checked)}
-          />
-          Send shipping email
-        </label>
-      )}
-      {shipped ? (
-        <Button variant="outline" disabled={busy} onClick={() => setConfirmUndo(true)}>
-          Mark not shipped
-        </Button>
-      ) : (
-        <Button disabled={busy} aria-describedby="dispatch-email-help" onClick={() => void change(true)}>
-          <Truck aria-hidden="true" />
-          {busy ? 'Saving…' : 'Mark shipped'}
-        </Button>
-      )}
-      {!shipped && (
-        <small id="dispatch-email-help" className="order-muted">
-          {suppressed
-            ? 'Shipping email was skipped. Marking shipped again will not send it.'
-            : shippingDelivery
-              ? 'Shipping email already recorded. Marking shipped again will not create another email.'
-              : canChooseEmail
-                ? 'Uncheck when recording an order that was already shipped.'
-                : 'Marks this order shipped and emails the customer.'}
-        </small>
-      )}
-      <span role="status">{message}</span>
-      <AlertDialog
-        open={confirmUndo}
-        onOpenChange={(open) => {
-          if (!busy) setConfirmUndo(open);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Mark this order as not shipped?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Use this only to correct a mistake. The order returns to the Not shipped list and another operator may
-              ship it. A shipping email already sent cannot be recalled.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>Keep shipped</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={busy}
-              onClick={(event) => {
-                event.preventDefault();
-                void change(false);
-              }}
-            >
-              {busy ? 'Saving…' : 'Mark not shipped'}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
-  );
-}
-
 export default function OrderDetail({
   order,
-  onSetDispatch,
+  dispatchActions,
 }: {
   order: InternalOrder;
-  onSetDispatch?: SetDispatch | undefined;
+  dispatchActions?: DispatchActions | undefined;
 }) {
   const fulfillment = order.fulfillment;
   const attention = notificationStatus(order);
   const reviewReason = order.needsReviewReason ?? (fulfillment.kind === 'incomplete' ? fulfillment.reason : null);
   const { dispatch } = order;
+  const corrected = Boolean(dispatch.shippedAt) && dispatch.updatedAt !== dispatch.shippedAt;
   return (
     <>
       {order.awaitingStock && (
@@ -443,9 +132,11 @@ export default function OrderDetail({
           </span>
           {dispatch.updatedAt && (
             <small className="order-muted">
-              {dispatch.shippedAt ? 'Marked' : 'Undone'} {formatOrderTime(dispatch.updatedAt)} by {dispatch.updatedBy}
+              {dispatch.shippedAt ? (corrected ? 'Corrected' : 'Marked') : 'Undone'}{' '}
+              {formatOrderTime(dispatch.updatedAt)} by {dispatch.updatedBy}
             </small>
           )}
+          {corrected && <small className="order-muted">Marked {formatOrderTime(dispatch.shippedAt)}</small>}
           {dispatch.lockerUsed && (
             <small className="order-muted">
               Locker used: {dispatch.lockerUsed.name} · {dispatch.lockerUsed.lockerId}
@@ -463,12 +154,8 @@ export default function OrderDetail({
         </div>
       </div>
       {order.status === 'paid' && fulfillment.kind === 'current' && <SendParcelDetails fulfillment={fulfillment} />}
-      {onSetDispatch && order.status === 'paid' && fulfillment.kind === 'current' && (
-        <DispatchControl
-          key={order.orderReference ?? order.checkoutSessionId}
-          order={order}
-          onSetDispatch={onSetDispatch}
-        />
+      {dispatchActions && order.status === 'paid' && fulfillment.kind === 'current' && (
+        <OrderDispatch key={order.orderReference ?? order.checkoutSessionId} order={order} actions={dispatchActions} />
       )}
       {(order.status === 'needs_review' || fulfillment.kind === 'incomplete') && (
         <section className="order-review" aria-labelledby="review-heading">
@@ -602,7 +289,7 @@ export default function OrderDetail({
             Notifications
           </h2>
           <p className="order-muted">
-            Delivered describes the notification, not parcel dispatch or proof that an email was read.
+            Sent describes the notification, not parcel dispatch or proof that an email arrived or was read.
           </p>
           {order.dispatch.shippingEmailSuppressed &&
             !order.deliveries.some((delivery) => delivery.kind === 'shopper_shipping') && (
@@ -621,7 +308,7 @@ export default function OrderDetail({
                     <Fact label="Next attempt">
                       {delivery.nextAttemptAt ? formatOrderTime(delivery.nextAttemptAt) : 'Not scheduled'}
                     </Fact>
-                    <Fact label="Delivered at">
+                    <Fact label="Sent at">
                       {delivery.deliveredAt ? formatOrderTime(delivery.deliveredAt) : 'Not recorded'}
                     </Fact>
                     <Fact label="Review at">

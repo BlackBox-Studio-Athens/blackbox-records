@@ -115,11 +115,23 @@ export function buildPaidOrderShopperEmail(input: {
 
 export function buildPaidOrderShippingEmail(input: {
   brand: PaidOrderEmailBrand;
-  order: Pick<PaidOrderEmailInput, 'orderReference' | 'shippingLocker' | 'lockerUsed' | 'parcelNumbers'>;
+  order: Pick<
+    PaidOrderEmailInput,
+    | 'orderReference'
+    | 'shippingLocker'
+    | 'lockerUsed'
+    | 'parcelNumbers'
+    | 'lockerChangeReason'
+    | 'staffNote'
+    | 'correction'
+  >;
   replyToEmail: string;
 }): EmailMessageContent {
-  const title = 'Your order has been shipped';
-  const preheader = 'Your order is on its way with BOX NOW.';
+  const { correction } = input.order;
+  const title = correction ? 'Updated shipping details' : 'Your order has been shipped';
+  const preheader = correction
+    ? 'Please use these details for your BOX NOW parcel.'
+    : 'Your order is on its way with BOX NOW.';
   const replyCopy = 'Thank you for supporting BlackBox Records. If you need anything, just reply to this email.';
   // The shopper's own record keeps the postcode; a cleared locker used is unknown and shows no row.
   const locker =
@@ -147,6 +159,7 @@ export function buildPaidOrderShippingEmail(input: {
         ? 'BOX NOW texts you a 6-digit pickup code when the parcel arrives. It waits at least 24 hours; add 24 more on the tracking page.'
         : 'BOX NOW texts you a 6-digit pickup code when the parcel arrives.';
   const copy = `${pickup} If the locker is full, BOX NOW uses the nearest one and tells you.`;
+  const messages = shippingMessages(input.order);
   const actions = numbers.map((number, index) => ({
     label: numbers.length === 1 ? 'Track your parcel' : `Track parcel ${index + 1}`,
     url: boxNowTrackingUrl(number),
@@ -159,6 +172,7 @@ export function buildPaidOrderShippingEmail(input: {
       contentHtml: [
         renderShopperFacts([['Order reference', input.order.orderReference]]),
         rows.length ? renderShopperFacts(rows) : '',
+        ...messages.map(renderShopperParagraph),
         renderShopperParagraph(copy),
         actions.length
           ? `<p style="margin:0 0 8px;">${actions
@@ -179,6 +193,7 @@ export function buildPaidOrderShippingEmail(input: {
       title,
       `Order reference: ${input.order.orderReference}`,
       ...rows.map(([label, value]) => `${label}: ${value}`),
+      ...messages,
       copy,
       ...actions.map((action) => `${action.label}: ${action.url}`),
       replyCopy,
@@ -187,6 +202,31 @@ export function buildPaidOrderShippingEmail(input: {
     preheader,
     subject: `${title} · ${input.order.orderReference}`,
   });
+}
+
+/** What Staff tell this shopper: what was corrected, why the locker differs, and their own note. */
+function shippingMessages({
+  correction,
+  lockerChangeReason,
+  lockerUsed,
+  shippingLocker,
+  staffNote,
+}: Parameters<typeof buildPaidOrderShippingEmail>[0]['order']): string[] {
+  const corrected = [correction?.locker ? 'the locker' : '', correction?.parcels ? 'the parcel number' : '']
+    .filter(Boolean)
+    .join(' and ');
+  const chosen = shippingLocker && lockerUsed && lockerUsed.lockerId !== shippingLocker.lockerId && shippingLocker.name;
+  return [
+    correction
+      ? `Please use these details instead of the ones in our earlier email.${corrected ? ` We have corrected ${corrected}.` : ''}`
+      : '',
+    chosen && lockerChangeReason === 'locker_full'
+      ? `The locker you chose, ${chosen}, was full, so we sent your parcel to the one above.`
+      : chosen && lockerChangeReason === 'other'
+        ? `We sent your parcel to the locker above instead of the one you chose, ${chosen}.`
+        : '',
+    ...(staffNote ?? '').split(/\r?\n/).map((line) => line.trim()),
+  ].filter(Boolean);
 }
 
 export function buildPaidOrderOpsEmail(input: {

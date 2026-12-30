@@ -15,6 +15,8 @@ import {
 
 export const DELIVERY_RETRY_DELAY_MS = 15 * 60 * 1000;
 export const DELIVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** The provider recognizes a repeat for 24 hours; the spare hour covers a late or slow scheduled run. */
+export const CORRECTION_WINDOW_MS = 23 * 60 * 60 * 1000;
 export const SCHEDULED_DELIVERY_LIMIT = 5;
 
 type PaidOrderReader = {
@@ -27,7 +29,7 @@ type PaidOrderDeliveryProcessingInput = PaidOrderSource & {
   attemptedAt?: Date;
   config: EmailRuntimeConfig;
   deliveryId: string | null;
-  dispatches?: Pick<OrderDispatchRepository, 'listByOrderIds'>;
+  dispatches?: Pick<OrderDispatchRepository, 'listByOrderIds' | 'listShippingEmails'>;
   logger?: Pick<Console, 'info' | 'warn'>;
   provider: EmailProviderGateway;
   repository: PaidOrderDeliveryRepository;
@@ -61,10 +63,19 @@ export async function processPaidOrderDelivery(
   }
 
   let dispatch;
-  if (delivery.kind === 'shopper_shipping') {
+  let shippingEmail;
+  if (delivery.kind === 'shopper_shipping' || delivery.kind === 'shopper_shipping_correction') {
     if (!input.dispatches) return markNeedsReview(input.repository, delivery, attemptedAt, 'configuration');
     [dispatch] = await input.dispatches.listByOrderIds([delivery.orderId]);
     if (!dispatch?.shippedAt) return markNeedsReview(input.repository, delivery, attemptedAt, 'dispatch_undone');
+    const copies = await input.dispatches.listShippingEmails(delivery.orderId);
+    shippingEmail = copies.findLast((copy) => copy.kind === delivery.kind);
+    if (delivery.kind === 'shopper_shipping_correction') {
+      if (!shippingEmail) return markNeedsReview(input.repository, delivery, attemptedAt, 'configuration');
+      // An undo or re-mark after the correction makes its saved details obsolete.
+      if (shippingEmail.createdAt !== dispatch.updatedAt)
+        return markNeedsReview(input.repository, delivery, attemptedAt, 'dispatch_undone');
+    }
   }
 
   try {
@@ -72,6 +83,7 @@ export async function processPaidOrderDelivery(
       config: input.config,
       delivery,
       dispatch,
+      shippingEmail,
       logger: input.logger,
       order,
       provider: input.provider,
@@ -166,5 +178,6 @@ async function markNeedsReview(
 }
 
 function deliveryExpired(delivery: ClaimedPaidOrderDelivery, attemptedAt: Date): boolean {
-  return attemptedAt.getTime() - delivery.createdAt.getTime() >= DELIVERY_WINDOW_MS;
+  const window = delivery.kind === 'shopper_shipping_correction' ? CORRECTION_WINDOW_MS : DELIVERY_WINDOW_MS;
+  return attemptedAt.getTime() - delivery.createdAt.getTime() >= window;
 }

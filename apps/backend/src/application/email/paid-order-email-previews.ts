@@ -15,6 +15,8 @@ export type PaidOrderEmailPreviewName =
   | 'shopper-shipped'
   | 'shopper-shipped-one'
   | 'shopper-shipped-no-number'
+  | 'shopper-shipped-changed-locker'
+  | 'shopper-shipping-correction'
   | 'shopper-preorder'
   | 'ops-preorder'
   | 'preorder-estimate-changed'
@@ -118,6 +120,25 @@ export function buildPaidOrderEmailPreviews(): PaidOrderEmailPreview[] {
       message: buildPaidOrderShippingEmail({
         brand: previewBrand,
         order: { ...longContentOrder, parcelNumbers: [...parcelNumbers] },
+        replyToEmail: 'support@blackboxrecordsathens.com',
+      }),
+      name,
+      order: longContentOrder,
+    })),
+    ...(
+      [
+        ['shopper-shipped-changed-locker', { lockerChangeReason: 'locker_full', staffNote: 'Sorry for the change.' }],
+        ['shopper-shipping-correction', { correction: { locker: false, parcels: true } }],
+      ] as const
+    ).map(([name, facts]) => ({
+      message: buildPaidOrderShippingEmail({
+        brand: previewBrand,
+        order: {
+          ...longContentOrder,
+          ...facts,
+          lockerUsed: { lockerId: '456', name: 'Athens North' },
+          parcelNumbers: ['1234567890'],
+        },
         replyToEmail: 'support@blackboxrecordsathens.com',
       }),
       name,

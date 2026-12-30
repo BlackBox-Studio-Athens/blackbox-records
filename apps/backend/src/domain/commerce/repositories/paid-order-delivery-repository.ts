@@ -1,5 +1,7 @@
+/** The shipping email and its corrections, which send the exact copy saved with the order. */
+export type ShippingEmailKind = 'shopper_shipping' | 'shopper_shipping_correction';
 export type PaidOrderDeliveryKind =
-  'newsletter_registration' | 'ops_fulfillment' | 'shopper_confirmation' | 'shopper_shipping';
+  'newsletter_registration' | 'ops_fulfillment' | 'shopper_confirmation' | ShippingEmailKind;
 export type PaidOrderDeliveryStatus = 'delivered' | 'needs_review' | 'pending';
 
 export function createPaidOrderDeliveryId(orderId: string, kind: PaidOrderDeliveryKind): string {

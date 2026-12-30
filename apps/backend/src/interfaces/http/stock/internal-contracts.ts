@@ -41,6 +41,9 @@ const internalContractModules = [
   [getInternalApiDiscoveryRoute.path, getInternalApiDescriptionRoute.path],
   [
     '/api/internal/orders/checkout-sessions/{checkoutSessionId}/dispatch',
+    '/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/preview',
+    '/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-emails',
+    '/api/internal/orders/checkout-sessions/{checkoutSessionId}/shipping-email/corrections',
     '/api/internal/orders/search',
     '/api/internal/orders',
     '/api/internal/orders/checkout-sessions/{checkoutSessionId}',

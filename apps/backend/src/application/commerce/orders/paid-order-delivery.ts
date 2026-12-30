@@ -15,6 +15,7 @@ import type {
   CurrentPaidCheckoutOrder,
   OrderDispatch,
   PaidOrderDeliverySafeReason,
+  SavedShippingEmail,
 } from '../../../domain/commerce/repositories/spi';
 import { createCheckoutOrderReferenceToken, resolveTaxCollectionMode } from '../../../domain/commerce';
 
@@ -38,6 +39,7 @@ export async function attemptPaidOrderDelivery(input: {
   logger?: Pick<Console, 'info' | 'warn'>;
   order: CurrentPaidCheckoutOrder;
   dispatch?: OrderDispatch | null;
+  shippingEmail?: SavedShippingEmail | undefined;
   provider: EmailProviderGateway;
 }): Promise<PaidOrderDeliveryAttemptResult> {
   const order = toPaidOrderEmailInput(input.order);
@@ -46,14 +48,23 @@ export async function attemptPaidOrderDelivery(input: {
 
   switch (input.delivery.kind) {
     case 'shopper_shipping':
+    case 'shopper_shipping_correction': {
+      const saved = input.shippingEmail;
       return deliveryAttemptResult(
         await sendPaidOrderShippingEmail({
           config: input.config,
           logger: input.logger,
           order,
           provider: input.provider,
+          saved: saved && {
+            id: saved.id,
+            correction: saved.kind === 'shopper_shipping_correction',
+            recipient: saved.recipient,
+            content: { subject: saved.subject, html: saved.html, text: saved.text },
+          },
         }),
       );
+    }
     case 'shopper_confirmation':
       return deliveryAttemptResult(
         await sendPaidOrderShopperEmail({
@@ -94,7 +105,7 @@ export async function attemptPaidOrderDelivery(input: {
   }
 }
 
-function toPaidOrderEmailInput(order: CurrentPaidCheckoutOrder): PaidOrderEmailInput {
+export function toPaidOrderEmailInput(order: CurrentPaidCheckoutOrder): PaidOrderEmailInput {
   return {
     amountTotalMinor: order.amountTotalMinor,
     taxCollectionMode: resolveTaxCollectionMode(order.monetaryPolicyReference),
