@@ -39,6 +39,10 @@ Nine direct dependencies remain behind latest tags for compatibility.
 
 The advisory overrides cover effect and mysql2 under Prisma, minimatch under Nx, parse5 under the EmDash converter, CSS and DOM parsers under SVGO, css-select and htmlparser2, and affected ws 8 releases. Recheck these overrides when updating their parents. The parser overrides cross major versions. A local smoke check verified SVG descendant selector optimization, HTML text extraction and a CMS parse/serialize round trip. Ten deprecated transitive package versions remain, mainly under EmDash. Deprecations are distinct from security advisories.
 
+## Release size limits
+
+The [first push](https://github.com/BlackBox-Studio-Athens/blackbox-records/actions/runs/52865292114) stopped before deployment. The owner approved increasing the affected budgets. Home measured 108,807 Brotli bytes in CI, Overview 136,256 and Stock 165,131. Their initial JavaScript limits rise from 106 to 108 KiB, 127 to 135 KiB and 160 to 163 KiB respectively. All six staff documents exceeded 24 KiB. Orders was largest at 27,468 bytes in UAT CI and 27,472 locally. The shared HTML limit rises to 28 KiB. The measurement method and other route limits stay unchanged.
+
 ## Local verification
 
 The local `pnpm validate` run on Node 24.24.0 and pnpm 12.31.0 passed 70 of 70 tasks, with 67 cached. The evidence is in `.codex-artifacts/validation/2026-12-30T23-38-48-541Z-16788-0e83d0/summary.json`. Both source fingerprints were `786f2d9310d7561b408472b669f0de96619fe1051fa1e9b84115dc863c07490c` at base `c1d7637671b921ccf9c6b058e0b6aebceb038dfe`, before this receipt was appended. Final repeat checks in verify-all.json and verify-prod.json confirmed zero npm findings.
