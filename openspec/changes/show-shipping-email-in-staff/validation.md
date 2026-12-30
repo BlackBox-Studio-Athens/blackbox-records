@@ -7,7 +7,13 @@
 - `scripts/test-content-workspace.mjs --orders-shipping` passed in Chromium on the final Staff code at 320, 390 and 1280 px. Firefox passed before the review repairs to the correction states. The flow uses the real email template and fixture orders.
 - Astra read the change in three reviews. All findings but one were repaired; that one was left on purpose, as recorded in the design limits. Astra did not read the repairs from its third review.
 
+## UAT, 30 December 2026
+
+- Push run `52658304040` deployed `aa4a7159` to UAT, including migration 0045, and passed the UAT smoke. The run as a whole failed: `staff-previews` starts the browser script with plain Node, which could not resolve the new email template import. The script now loads that template through `tsImport`. The shipping flow passed in Chromium when started with plain Node.
+- Signed-in Staff API check on the disposable order `BBR-2026-12-04-UNDERGROUND-MAILORDER-FOLD`. The preview saved nothing. Mark shipped sent one email on the first attempt and its saved copy matched the preview. Of two identical corrections sent together, one was accepted and one got HTTP 409. The order then had two sent copies. UAT routes the messages to the managed sink. The provider accepted them; the sink inbox was not opened.
+- Local Firefox runs of the shipping flow timed out at changing steps while another build used the whole processor. They prove nothing in either direction.
+
 ## Not verified
 
-- Hosted Access, real provider delivery and migration 0045 on UAT or PRD.
+- PRD Access, provider delivery and migration 0045.
 - The BOX NOW map inside the changed form. The browser flow presets the changed locker.

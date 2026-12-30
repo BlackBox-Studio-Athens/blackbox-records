@@ -10,7 +10,7 @@ import { chromium, firefox } from 'playwright';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { exampleOrder } from '../apps/staff/src/components/orders/order-fixtures.test-support.ts';
-import { buildPaidOrderShippingEmail } from '../apps/backend/src/application/email/paid-order-templates.ts';
+import { tsImport } from 'tsx/esm/api';
 import { previewPolicy } from '../apps/backend/src/cms/preview-policy.ts';
 import { guardScript } from './feedback-guard.mjs';
 
@@ -335,6 +335,11 @@ const previewBridge =
 const previewScrollRuntime = ts.transpileModule(await readFile('apps/web/src/platform/lib/lenis-scroll.ts', 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
+// CI starts this script with plain Node, which cannot resolve the backend's extensionless imports.
+const { buildPaidOrderShippingEmail } = await tsImport(
+  '../apps/backend/src/application/email/paid-order-templates.ts',
+  import.meta.url,
+);
 /** The real shipping template with fixture facts, so Staff checks the wording customers get. */
 function fixtureShippingEmail(order, facts, correction) {
   const { subject, html } = buildPaidOrderShippingEmail({
