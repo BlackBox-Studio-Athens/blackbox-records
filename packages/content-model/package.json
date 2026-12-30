@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@portabletext/toolkit": "6.0.0",
+    "@portabletext/toolkit": "6.1.1",
     "i18n-iso-countries": "7.14.0",
     "zod": "^4.6.7"
   },

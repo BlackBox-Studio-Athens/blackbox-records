@@ -20,7 +20,7 @@ jobs:
       - name: Require the main branch
         run: '[[ "$GITHUB_REF" == refs/heads/main ]]'
       - name: Checkout trusted main
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Main-side tooling proves the candidate (a successful push run in main history, with its suites) before
@@ -32,14 +32,14 @@ jobs:
           UAT_ACCESS_CLIENT_SECRET: ${{ secrets.UAT_ACCESS_CLIENT_SECRET }}
         run: node scripts/release-candidate.mjs resolve >> "$GITHUB_ENV"
       - name: Checkout candidate
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ env.SOURCE_SHA }}
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node.js
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: pnpm

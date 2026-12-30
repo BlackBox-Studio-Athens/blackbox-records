@@ -52,7 +52,11 @@ describe('Release workflow invariants', () => {
       expect(job.name).toBeUndefined();
       expect(job.strategy).toBeUndefined();
       expect(job.concurrency?.group).toBe('ci-${{ github.ref }}-' + name);
-      expect(job.container).toEqual({ image: 'mcr.microsoft.com/playwright:v1.63.0-noble', options: '--ipc=host' });
+      expect(job.container).toEqual({
+        image:
+          'mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199',
+        options: '--ipc=host',
+      });
       expect(job.steps?.some((step) => step.uses === './.github/actions/playwright-browsers')).toBe(true);
       expect(job.steps?.find((step) => step.uses?.startsWith('actions/upload-artifact@'))).toMatchObject({
         if: '${{ failure() }}',

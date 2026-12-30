@@ -2,8 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:best-practices", "mergeConfidence:all-badges"],
   "timezone": "Europe/Bucharest",
-  "dependencyDashboard": true,
-  "dependencyDashboardTitle": "Dependency Dashboard",
+  "dependencyDashboard": { "enabled": true, "title": "Dependency Dashboard" },
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
   "semanticCommitScope": "deps",
@@ -111,14 +110,9 @@
       "allowedVersions": "5.90.21"
     },
     {
-      "description": "Playwright 1.64.x hangs Firefox page.setViewportSize (microsoft/playwright#43028); hold until a fixed release.",
-      "matchPackageNames": ["playwright"],
-      "allowedVersions": "<1.64.0"
-    },
-    {
-      "description": "Keep the Playwright image below 1.64.0 with the npm package.",
+      "description": "Keep the Playwright image on stable Noble releases.",
       "matchPackageNames": ["mcr.microsoft.com/playwright"],
-      "allowedVersions": "/^v(?:0\\.\\d+\\.\\d+|1\\.(?:[0-5]?\\d|6[0-3])\\.\\d+)-noble$/"
+      "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+-noble$/"
     },
     {
       "description": "Group test and browser automation packages.",

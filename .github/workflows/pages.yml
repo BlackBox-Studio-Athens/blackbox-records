@@ -31,15 +31,15 @@ jobs:
         run: '[[ "$GITHUB_REF" == refs/heads/main ]]'
       - &checkout
         name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - &pnpm
         name: Setup pnpm
-        uses: pnpm/action-setup@v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - &node
         name: Setup Node.js
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -57,7 +57,7 @@ jobs:
         run: pnpm validate:checks --part=${{ matrix.part }}
       - name: Upload validation diagnostics
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validation-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.part }}
           path: .codex-artifacts/validation
@@ -72,7 +72,7 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-24.04
     container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
       options: --ipc=host
     env:
       HOME: /root
@@ -94,7 +94,7 @@ jobs:
         run: pnpm test:e2e --project=chromium-desktop --project=chromium-mobile --project=webkit-mobile
       - name: Upload end-to-end evidence
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-${{ github.run_id }}-${{ github.run_attempt }}
           path: .codex-artifacts/e2e
@@ -109,7 +109,7 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-24.04
     container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
       options: --ipc=host
     env:
       HOME: /root
@@ -128,7 +128,7 @@ jobs:
         run: pnpm validate:editor --browser=chromium
       - name: Upload staff preview evidence
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: staff-previews-${{ github.run_id }}-${{ github.run_attempt }}
           path: .codex-artifacts/validation
@@ -154,7 +154,7 @@ jobs:
           node scripts/build-public-release.mjs uat
       # Only deploy-uat reads this, within the run. Three days let a failed run be rerun without rebuilding it.
       - name: Upload UAT release
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-uat
           path: .codex-artifacts/release/uat
@@ -171,7 +171,7 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
       options: --ipc=host
     environment: catalog-promotion-uat
     timeout-minutes: 40
@@ -188,7 +188,7 @@ jobs:
       - name: Verify Playwright image
         uses: ./.github/actions/playwright-browsers
       - name: Download UAT release
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-uat
           path: .codex-artifacts/release/uat
@@ -239,7 +239,7 @@ jobs:
         run: node scripts/release-candidate.mjs verify-hosted uat
       - name: Upload UAT static smoke evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uat-static-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: .codex-artifacts/smoke/uat/uat-static

@@ -24,18 +24,18 @@ First local update pass on 2026-05-23:
 - `pnpm audit:unused` remains report-only and produced owner-review findings; no cleanup was performed as part of the dependency update.
 - Renovate onboarding PR #1 was opened before the repo-owned config in this branch existed; prefer this branch's `renovate.json` over merging the default onboarding config as-is.
 
-Current cross-workspace alignment pass on 2026-09-01:
+Workspace alignment on 2026-12-30
 
-- The live workspace is aligned to Node `24.21.0`, pnpm `12.0.0`, Astro `7.2.9`, Wrangler `4.127.1`, and Prisma `7.10.0`.
+- The workspace targets Node `24.24.0`, pnpm `12.31.0`, Astro `7.5.5`, Wrangler `4.177.0`, and Prisma `7.10.1`.
 - TypeScript remains on `5.9.3` because the current OpenAPI code-generation toolchain still requires its TypeScript 5 peer contract.
-- Prisma remains on the stable v7 line; Prisma 8 release candidates are not accepted by this repository's compatibility policy.
+- Prisma CLI stays aligned with the stable client and D1 adapter on 7.10.1.
 - The pnpm 12 lockfile may contain more than one YAML document; lockfile consumers must select the primary dependency document by structure.
 - Stripe API version changes are staged through UAT webhook validation and do not grant PRD launch approval.
-- Local validation pins Renovate `44.52.0`; the pnpm 12 `--allow-build` list is limited to Renovate's required transitive install scripts.
+- Local validation pins Renovate `45.60.3`. The pnpm 12 `--allow-build` list is limited to Renovate's required transitive install scripts.
 
 Local config validation:
 
-The [September 26 dependency upgrade](dependency-upgrade.md) records the current versions and compatibility holds. Node types track Node 24 LTS; TypeScript stays on 5.x for OpenAPI generation; Vitest stays on 4.x for Cloudflare's pool. Lingui and React Query stay aligned with EmDash's shared editor providers. The current local validator is Renovate 44.115.10 under pnpm 12.6.0.
+Node types track Node 24 LTS. Vitest 5 runs with Cloudflare's Vitest plugin. Lingui and React Query stay aligned with EmDash's shared editor providers. Update the Playwright package and the Noble image together, including the image digest and the workflow contract test.
 
 ```powershell
 pnpm renovate:validate

@@ -1,8 +1,8 @@
-diff --git a/lib/node/source-D-QvUWXC.js b/lib/node/source-D-QvUWXC.js
-index a0e47f311321cc10c13e4cd87ffed08673a45b0a..a0aa70c735b9256ea682f87d338a84c9bf1afbaf 100644
---- a/lib/node/source-D-QvUWXC.js
-+++ b/lib/node/source-D-QvUWXC.js
-@@ -2037,9 +2037,10 @@ var NodeHttpRequestSource = class extends Interceptor {
+diff --git a/lib/node/source-C8ToCxfY.js b/lib/node/source-C8ToCxfY.js
+index 6bc2219e0d78d45ed15c6b63313a329465462a81..15e3112c6c700c936301c8b1ff9fb907837ed566 100644
+--- a/lib/node/source-C8ToCxfY.js
++++ b/lib/node/source-C8ToCxfY.js
+@@ -2093,9 +2093,10 @@ var NodeHttpRequestSource = class extends Interceptor {
  			const onClientRead = (event) => {
  				if (event !== "data" && event !== "readable") return;
  				rawSocket.removeListener("newListener", onClientRead);

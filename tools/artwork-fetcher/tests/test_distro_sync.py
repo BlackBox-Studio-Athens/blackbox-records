@@ -2,6 +2,7 @@ import csv
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from artwork_fetcher.distro_sync import (
     SUPPORTED_FORMATS,
@@ -15,6 +16,10 @@ from artwork_fetcher.distro_sync import (
 
 
 class DistroSyncTests(unittest.TestCase):
+    def setUp(self):
+        # The synthetic Artist/Album fixture must never query live metadata services.
+        self.enterContext(patch("artwork_fetcher.distro_sync.research_metadata", return_value=ResearchedMetadata()))
+
     def test_distro_slug_preserves_plain_english_spellings(self):
         item = ManifestItem("006", "Dead Elephant", "Heavy Huge and Rotten", "CD", "downloaded", "")
 
