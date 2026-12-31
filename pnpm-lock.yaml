@@ -565,7 +565,7 @@ importers:
         specifier: 3.0.13
         version: 3.0.13(@types/node@24.19.5)(supports-color@10.2.2)(typescript@5.9.3)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.18)(yaml@2.9.1))
       shadcn:
-        specifier: ^4.24.1
+        specifier: 4.24.1
         version: 4.24.1(supports-color@10.2.2)
       typescript:
         specifier: ^5.9.3
