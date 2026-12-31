@@ -29,10 +29,11 @@ The original critical reports covered [pnpm](https://github.com/advisories/GHSA-
 
 ## Compatibility decisions
 
-47 of 80 distinct direct external npm packages changed across 72 declarations. The project still uses Node 24, now 24.24.0, and pnpm 12.31.0. The private widget registry reported 0.1.0. All 17 package-manager and 1,599 workspace package records have SHA-512 integrity values. The dependency build allowlist remains restricted. The MSW interceptors patch was regenerated for 0.45.16.
+47 of 80 distinct direct external npm packages changed across 72 declarations. The project still uses Node 24, now 24.24.0, and pnpm 12.31.0. The private widget registry reported 0.1.0. The dependency build allowlist remains restricted. The MSW interceptors patch was regenerated for 0.45.16.
 
-Nine direct dependencies remain behind latest tags for compatibility.
+Ten direct dependencies remain behind latest tags for compatibility.
 
+- The [second push](https://github.com/BlackBox-Studio-Athens/blackbox-records/actions/runs/52866481368) passed the size checks, then stopped because the Cloudflare adapter 15.0.1 no longer reads Wrangler configuration. Use 14.4.11 until both Worker builds migrate. The revised lockfile has 17 package-manager records and 1,597 workspace records, all with SHA-512 integrity values. Both repeat audits in adapter-all.json and adapter-prod.json report zero findings.
 - EmDash, its Cloudflare integration and admin stay together at 1.7.1. The revision-checked delete and staff media/editor patches failed to apply to 1.8.0. Port and verify them before moving the trio. Lingui core and React stay on 5.9.5 and React Query on 5.90.21 for the shared provider instances.
 - TypeScript stays at 5.9.3 for openapi-typescript 7.13.0. Node types stay on 24.19.5 for the runtime. Prisma CLI stays at 7.10.1 to match the available client and D1 adapter.
 - The workspace release-age policy still applies. Newly published versions inside that window were excluded. The [upstream Firefox fix](https://github.com/microsoft/playwright/pull/43378) allowed Playwright and its image to move together to 1.66.1.
@@ -44,6 +45,10 @@ The advisory overrides cover effect and mysql2 under Prisma, minimatch under Nx,
 The [first push](https://github.com/BlackBox-Studio-Athens/blackbox-records/actions/runs/52865292114) stopped before deployment. The owner approved increasing the affected budgets. Home measured 108,807 Brotli bytes in CI, Overview 136,256 and Stock 165,131. Their initial JavaScript limits rise from 106 to 108 KiB, 127 to 135 KiB and 160 to 163 KiB respectively. All six staff documents exceeded 24 KiB. Orders was largest at 27,468 bytes in UAT CI and 27,472 locally. The shared HTML limit rises to 28 KiB. The measurement method and other route limits stay unchanged.
 
 ## Local verification
+
+The second CI run passed the public journeys and staff previews. Its CMS test recorded D1 reads on completion but assumed the publication lookup always finished last. The test now waits for all required reads while the pointer remains blocked. It keeps the original query counts and deadline. All 159 CMS runtime tests passed locally.
+
+After selecting the Wrangler-compatible adapter, the Node and Worker runtime tests tried to load virtual Astro modules despite mocking the external imports. A fresh Vitest cache reproduced both failures. The CMS entry now gets the same exports from a local module. Tests mock that module before the real adapter loads. The focused backend runtime suite passed.
 
 The local `pnpm validate` run on Node 24.24.0 and pnpm 12.31.0 passed 70 of 70 tasks, with 67 cached. The evidence is in `.codex-artifacts/validation/2026-12-30T23-38-48-541Z-16788-0e83d0/summary.json`. Both source fingerprints were `786f2d9310d7561b408472b669f0de96619fe1051fa1e9b84115dc863c07490c` at base `c1d7637671b921ccf9c6b058e0b6aebceb038dfe`, before this receipt was appended. Final repeat checks in verify-all.json and verify-prod.json confirmed zero npm findings.
 

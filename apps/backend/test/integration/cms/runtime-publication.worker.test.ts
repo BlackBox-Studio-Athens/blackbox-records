@@ -53,8 +53,7 @@ vi.mock('cloudflare:workers', async (importOriginal) => ({
     ) {}
   },
 }));
-vi.mock('astro/fetch', () => ({ FetchState: vi.fn(), astro: vi.fn() }));
-vi.mock('@astrojs/cloudflare/fetch', () => ({ cf: vi.fn(), finalize: vi.fn() }));
+vi.mock('../../../src/astro-fetch', () => ({ FetchState: vi.fn(), astro: vi.fn(), cf: vi.fn(), finalize: vi.fn() }));
 
 afterEach(() => vi.restoreAllMocks());
 

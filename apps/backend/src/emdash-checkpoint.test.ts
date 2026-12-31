@@ -7,7 +7,7 @@ const { cms, orders, cmsAsset, nativeRuntime, pushPreorders } = vi.hoisted(() =>
   cmsAsset: vi.fn(),
   nativeRuntime: { handleContentGet: vi.fn() },
 }));
-vi.mock('astro/fetch', () => ({ astro: vi.fn(), FetchState: vi.fn() }));
+vi.mock('./astro-fetch', () => ({ astro: vi.fn(), FetchState: vi.fn(), cf: cmsAsset, finalize: vi.fn() }));
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
     constructor(
@@ -16,7 +16,6 @@ vi.mock('cloudflare:workers', () => ({
     ) {}
   },
 }));
-vi.mock('@astrojs/cloudflare/fetch', () => ({ cf: cmsAsset, finalize: vi.fn() }));
 vi.mock('emdash/middleware', () => ({
   runScheduledTasks: cms,
   withEmDashRuntime: (callback: (runtime: typeof nativeRuntime) => unknown) => callback(nativeRuntime),

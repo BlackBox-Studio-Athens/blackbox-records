@@ -1,5 +1,4 @@
-import { astro, FetchState } from 'astro/fetch';
-import { cf, finalize } from '@astrojs/cloudflare/fetch';
+import { astro, cf, FetchState, finalize } from './astro-fetch';
 import { SchemaRegistry } from 'emdash';
 import {
   commerceRuntimeConfigFromBindings,

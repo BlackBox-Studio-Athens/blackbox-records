@@ -304,12 +304,13 @@ test('Overview starts native pages and pending lookup while the accepted pointer
     environment: 'local',
   });
   try {
-    await vi.waitFor(() =>
-      expect(rows.some(({ sql }) => sql.includes('FROM _blackbox_publications p JOIN selected'))).toBe(true),
-    );
-    for (const section of Object.keys(sourceCollectionNames)) {
-      expect(rows.filter(({ sql }) => sql.includes(`select * from "ec_${section}"`))).toHaveLength(1);
-    }
+    // D1 reports completed reads, and the pending lookup can finish before the collection pages.
+    await vi.waitFor(() => {
+      expect(rows.some(({ sql }) => sql.includes('FROM _blackbox_publications p JOIN selected'))).toBe(true);
+      for (const section of Object.keys(sourceCollectionNames)) {
+        expect(rows.filter(({ sql }) => sql.includes(`select * from "ec_${section}"`))).toHaveLength(1);
+      }
+    });
   } finally {
     pointer.resolve(null);
     await response.finally(() => scoped.db.destroy());

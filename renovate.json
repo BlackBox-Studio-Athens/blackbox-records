@@ -128,6 +128,12 @@
       "groupSlug": "test-browser-automation"
     },
     {
+      "description": "Keep Wrangler configuration support until both Worker builds migrate to cloudflare.config.ts.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@astrojs/cloudflare"],
+      "allowedVersions": "<15.0.0"
+    },
+    {
       "description": "Group Cloudflare Worker runtime and test adapter packages.",
       "matchManagers": ["npm"],
       "matchPackageNames": [

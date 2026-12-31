@@ -17,13 +17,14 @@ vi.mock('cloudflare:workers', async (importOriginal) => ({
     ) {}
   },
 }));
-vi.mock('astro/fetch', () => ({
+vi.mock('./astro-fetch', () => ({
   FetchState: class {
     constructor(public request: Request) {}
   },
   astro: vi.fn(),
+  cf: forward,
+  finalize: vi.fn(),
 }));
-vi.mock('@astrojs/cloudflare/fetch', () => ({ cf: forward, finalize: vi.fn() }));
 vi.mock('emdash/middleware', () => ({
   withEmDashRuntime: (callback: (runtime: Pick<EmDashRuntime, 'db'>) => unknown) => callback({ db: nativeDb() }),
 }));

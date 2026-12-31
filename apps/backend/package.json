@@ -56,7 +56,7 @@
     "test:cms-publication": "node --import tsx ../../scripts/test-local-content-publication.mjs"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "15.0.1",
+    "@astrojs/cloudflare": "14.4.11",
     "@astrojs/react": "7.1.11",
     "@blackbox/api-client": "workspace:*",
     "@blackbox/content-model": "workspace:*",
